@@ -8,6 +8,7 @@
 [![Knowledge Graph](https://img.shields.io/badge/Knowledge%20Graph-1%2C248%20Edges-purple.svg)](#-rag-engine--knowledge-base-data)
 [![Security Standards](https://img.shields.io/badge/Standards-OWASP%20M1--M10%20%7C%20API%201--10-orange.svg)](#-vulnerability-detection-matrix--rules)
 [![Privacy Boundary](https://img.shields.io/badge/Privacy-100%25%20Local%20%2F%20Air--Gapped-success.svg)](#-system-specifications--technical-data)
+[![CI](https://github.com/MrWhiiteHat/LLM-Powered-Autonomous-Mobile-Application-Security-Penetration-Testing-Platform/actions/workflows/ci.yml/badge.svg?branch=chore%2Finitial-setup)](https://github.com/MrWhiiteHat/LLM-Powered-Autonomous-Mobile-Application-Security-Penetration-Testing-Platform/actions/workflows/ci.yml?query=branch%3Achore%2Finitial-setup)
 
 > **Mobile Security Agent (MSA v2.0)** is an autonomous, privacy-preserving mobile application penetration testing and vulnerability auditing platform. It combines a **10-phase automated security analysis pipeline** with an **in-memory hybrid Retrieval-Augmented Generation (RAG) engine** (BM25 + TF-IDF with Reciprocal Rank Fusion) and **localized LLM cognitive reasoning** to detect, verify, score, and remediate Android and iOS weaknesses with zero cloud dependencies.
 
@@ -30,6 +31,7 @@
   - [CLI Setup & Running](#cli-setup--running)
   - [Docker Deployment](#docker-deployment-alternative)
 - [Project Structure](#-project-structure)
+- [Contributing & Security](#-contributing--security)
 - [License & Disclaimer](#-license--disclaimer)
 
 ---
@@ -38,7 +40,7 @@
 
 - **100% Privacy-Preserving & Local Execution:** Powered by local Ollama inference (`qwen2.5-coder:1.5b` or custom models). Application binaries, decompiled bytecode, and proprietary secrets never leave the host system.
 - **Automated 10-Phase Micro-Pipeline:** Executes reconnaissance, AST taint tracking, multi-tier decompilation, storage audits, TLS/SSL validations, API endpoint testing, dynamic Frida hooking, RAG mapping, CVSS scoring, and reporting.
-- **Hybrid Retrieval-Augmented Generation (RAG v3.0):** Employs dual lexical retrieval (**Okapi BM25** and **TF-IDF**) fused via **Reciprocal Rank Fusion ($k=60$)**, grounded on 1,140+ vetted vulnerability reference documents and 1,248 knowledge graph taxonomy edges.
+- **Hybrid Retrieval-Augmented Generation (RAG v3.0):** Employs dual lexical retrieval (**Okapi BM25** and **TF-IDF**) fused via **Reciprocal Rank Fusion ($k=60$)**, grounded on curated vulnerability reference documents and knowledge graph taxonomy edges.
 - **Cognitive False-Positive Filtering:** Evaluates raw regex pattern matches through an LLM Semantic Auditor that inspects enclosing code context, sanitization routines, and framework defenses to suppress false alarms.
 - **Multi-Engine Decompilation Fallback:** Resilient bytecode decompilation pipeline (Jadx $\rightarrow$ APKTool $\rightarrow$ pure-Python Androguard fallback), ensuring analysis continues even on heavily obfuscated applications.
 - **Dynamic Runtime Instrumentation:** Integrated **Frida hook engine** supporting automated root detection verification, anti-tampering bypass audits, dynamic SSL pinning inspection, and IPC broadcast validation via ADB.
@@ -83,13 +85,13 @@ flowchart TD
 | System Parameter | Specification / Technical Metric |
 | :--- | :--- |
 | **Backend Framework** | FastAPI (v0.109.0+) with Uvicorn ASGI asynchronous worker event loop |
-| **Supported File Formats** | Android Package (`.apk`), Android App Bundle (`.aab`), iOS App Archive (`.ipa`) |
-| **Target OS Support** | Android 5.0 (API Level 21) through Android 15 (API Level 35); iOS 12.0+ |
-| **Average End-to-End Scan Time** | ~47.3 seconds per application package on commodity CPU hardware |
+| **Supported File Formats** | Android Package (`.apk`), Android App Bundle (`.aab`); iOS App Archive (`.ipa`) references exist in the knowledge base but full IPA analysis is experimental and not yet verified |
+| **Target OS Support** | Android 5.0 (API Level 21) through Android 15 (API Level 35); Android APK analysis is the primary verified workflow. iOS 12.0+ references exist in the knowledge base, but full IPA analysis is experimental/not yet verified |
+| **Average End-to-End Scan Time** | Benchmark-dependent; varies with package size, decompilation tier, and hardware. See `benchmark/` evaluation scripts for reproducible measurements |
 | **Decompilation Pipeline** | Tier 1: Jadx (Java Source) ➔ Tier 2: APKTool (Smali/XML) ➔ Tier 3: Pure-Python Androguard |
 | **AST Analysis Engine** | `javalang` AST node visitor for control flow and taint sink tracking |
 | **Dynamic Instrumentation** | Frida Core runtime injection via Python bindings + ADB subprocess daemon |
-| **Database Architecture** | Database-less JSON flat-file storage (Zero external SQL server dependency) |
+| **Database Architecture** | No external SQL server required. ChromaDB is included among Python dependencies (`backend/requirements.txt`). The RAG implementation uses local in-process retrieval components (BM25/TF-IDF) with JSON flat-file storage for historical scans |
 | **Historical Scans Capacity** | Flat-file structured JSON repository (`reports/` and `scan_history.json`) |
 | **Memory Footprint** | ~350 MB idle / ~1.2 GB peak during full multi-DEX decompilation and AST parsing |
 | **LLM Inference Engine** | Local Ollama instance running `qwen2.5-coder:1.5b` (FP16 / 4-bit GGUF quantization) |
@@ -120,6 +122,7 @@ flowchart TD
 The platform scans for vulnerabilities categorized across international security taxonomies:
 
 ### 1. OWASP Mobile Top 10 (2024)
+
 - **M1: Improper Platform Usage:** Exported Activities/Receivers/Services without permissions, Content Provider SQLi, PendingIntent hijacking.
 - **M2: Insecure Data Storage:** Cleartext credentials in SharedPreferences, unencrypted SQLite databases, world-readable files (`CWE-276`), sensitive data in Logcat.
 - **M3: Insecure Communication:** Cleartext HTTP traffic (`android:usesCleartextTraffic="true"`), broken TLS/SSL validation, permissive `TrustManager` (`CWE-295`), missing certificate pinning.
@@ -132,6 +135,7 @@ The platform scans for vulnerabilities categorized across international security
 - **M10: Extraneous Functionality:** Hidden developer backdoors, test activities, debug configurations (`android:debuggable="true"`).
 
 ### 2. OWASP API Security Top 10 (2023)
+
 - **API1: Broken Object Level Authorization (BOLA):** Direct object references exposed in client-side query parameters.
 - **API2: Broken Authentication:** API keys and static bearer tokens hardcoded into mobile binaries.
 - **API3: Broken Object Property Level Authorization:** Mass assignment flaws in REST API payloads.
@@ -140,6 +144,7 @@ The platform scans for vulnerabilities categorized across international security
 - **API8: Security Misconfiguration:** Overly permissive CORS headers, exposed GraphQL introspection schemas.
 
 ### 3. Common Weakness Enumeration (CWE) Catalogs
+
 - Covered CWEs include: `CWE-20`, `CWE-78`, `CWE-89`, `CWE-200`, `CWE-276`, `CWE-287`, `CWE-295`, `CWE-312`, `CWE-319`, `CWE-321`, `CWE-326`, `CWE-327`, `CWE-330`, `CWE-470`, `CWE-532`, `CWE-693`, `CWE-749`, `CWE-798`, `CWE-862`, `CWE-922`, `CWE-926`, `CWE-927`.
 
 ---
@@ -150,20 +155,22 @@ The RAG subsystem (`backend/knowledge/rag_engine.py`) operates as a self-contain
 
 ```
 [Raw Findings] ──► [Query Expansion] ──► [BM25 Inverted Index] ──┐
-                                                                 ├──► [Reciprocal Rank Fusion (k=60)] ──► [LLM Cognitive Auditor]
+                                                             ├──► [Reciprocal Rank Fusion (k=60)] ──► [LLM Cognitive Auditor]
 [Knowledge Base] ─► [TF-IDF Matrix]  ──► [Sparse Vector Search] ──┘
 ```
 
 | Component | Technical Metric / Architecture Detail |
 | :--- | :--- |
-| **Indexed Document Count** | **1,140 curated security documents** across OWASP, CWE, CAPEC, NIST NVD, and CISA KEV |
-| **Vocabulary Token Space** | **56,812 unique terms** extracted, normalized, and stemmed |
-| **Average Document Length** | **183.3 tokens** per indexed security definition |
-| **Taxonomy Relationship Edges** | **1,248 knowledge graph edges** linking OWASP $\leftrightarrow$ CWE $\leftrightarrow$ CAPEC $\leftrightarrow$ KEV |
+| **Indexed Document Count** | Repository-reported curated security documents across OWASP, CWE, CAPEC, NIST NVD, and CISA KEV (see [`backend/knowledge/security_data/`](backend/knowledge/security_data/) registry) |
+| **Vocabulary Token Space** | Extracted, normalized, and stemmed terms (count varies with knowledge base version) |
+| **Average Document Length** | Tokenized security definition average (benchmark-dependent) |
+| **Taxonomy Relationship Edges** | Knowledge graph edges linking OWASP $\leftrightarrow$ CWE $\leftrightarrow$ CAPEC $\leftrightarrow$ KEV (see [`backend/knowledge/update_knowledge_base.py`](backend/knowledge/update_knowledge_base.py)) |
 | **Dual Lexical Retrieval** | Inverted index for **Okapi BM25** ($k_1=1.5, b=0.75$) + Sparse matrix for **TF-IDF** |
 | **Rank Fusion Algorithm** | Reciprocal Rank Fusion: $RRF(d) = \sum_{m \in M} \frac{1}{k + r_m(d)}$ with smoothing constant $k=60$ |
 | **Cognitive Auditor Mode** | Feeds top-ranked context to local Ollama LLM with structured output constraint parsing |
-| **False-Positive Suppression** | Suppresses up to **89.5% of raw regex alert noise** through contextual AST code verification |
+| **False-Positive Suppression** | Contextual AST code verification suppresses raw regex alert noise; effectiveness depends on code complexity and LLM model quality |
+
+> **Note on benchmarks:** The [`benchmark/`](benchmark/) directory contains evaluation scripts that measure retrieval quality, false-positive rates, and scan performance on sample packages. These are evaluation utilities, not a full pytest suite. The [`backend/tests/`](backend/tests/) directory contains additional evaluation scripts. Results are benchmark-dependent and will vary with hardware, model choice, and target application characteristics.
 
 ---
 
@@ -209,7 +216,7 @@ getIntent().getStringExtra() ──► [Variable Propagation] ──► SQLiteDa
 - **Taint Sinks (Vulnerable Executions):**
   - **SQL Injection:** `android.database.sqlite.SQLiteDatabase.rawQuery()`, `execSQL()`
   - **Command Injection:** `java.lang.Runtime.getRuntime().exec()`, `ProcessBuilder.start()`
-  - **Path Traversal:** `java.io.File.<init>()`, `openFileOutput()` without path normalization
+  - **Path Traversal:** `java.io.File.&lt;init&gt;()`, `openFileOutput()` without path normalization
   - **Reflection Abuse:** `java.lang.Class.forName()`, `Method.invoke()`
 - **Heuristic Shannon Entropy Calculation:** Automatically calculates byte entropy $H(X) = -\sum P(x) \log_2 P(x)$ to pinpoint high-entropy hardcoded cloud credentials (AWS Access Keys, Stripe Live/Test Keys, Google API Keys, Firebase URLs, and JWTs).
 
@@ -241,14 +248,14 @@ The backend orchestrator (`backend/main.py`) is optimized for low-latency asynch
 
 The platform includes a dedicated, responsive cybersecurity web application served directly by the FastAPI backend:
 
-| Frontend Page | Path | Primary Features & Data Displayed |
-| :--- | :--- | :--- |
-| **Analytics Dashboard** | [`frontend/index.html`](frontend/index.html) | Real-time vulnerability severity distribution (Doughnut Chart), total audit count, active scan monitor, live telemetry ticker, and searchable historical scans table. |
-| **Scan Console** | [`frontend/scan.html`](frontend/scan.html) | Drag-and-drop APK / IPA upload interface, animated 10-phase pipeline progress indicator, live terminal log streaming via polling, and instant report download buttons. |
-| **Documentation Portal** | [`frontend/docs.html`](frontend/docs.html) | Interactive 10-phase pipeline architecture documentation, technical taxonomy cross-references, and full REST API specification. |
-| **Features & Matrix** | [`frontend/features.html`](frontend/features.html) | In-depth security module breakdown covering OWASP Mobile Top 10 (2024), OWASP API Security Top 10 (2023), and AST taint analysis specifications. |
-| **How It Works** | [`frontend/how-it-works.html`](frontend/how-it-works.html) | Visual step-by-step walkthrough explaining APK decompression, smali disassembly, static AST parsing, Frida dynamic runtime hooks, and RAG vector enrichment. |
-| **Platform Specs** | [`frontend/about.html`](frontend/about.html) | System architecture overview, technical parameters, taxonomy alignment, and runtime hardware specs. |
+| Frontend Page | Path |
+| :--- | :--- |
+| **Analytics Dashboard** | [`frontend/index.html`](frontend/index.html) |
+| **Scan Console** | [`frontend/scan.html`](frontend/scan.html) |
+| **Documentation Portal** | [`frontend/docs.html`](frontend/docs.html) |
+| **Features & Matrix** | [`frontend/features.html`](frontend/features.html) |
+| **How It Works** | [`frontend/how-it-works.html`](frontend/how-it-works.html) |
+| **Platform Specs** | [`frontend/about.html`](frontend/about.html) |
 
 ---
 
@@ -262,6 +269,21 @@ The platform includes a dedicated, responsive cybersecurity web application serv
   ```bash
   ollama pull qwen2.5-coder:1.5b
   ```
+
+#### External Tooling and Runtime Notes
+
+Full decompilation and dynamic instrumentation depend on external tools that must be installed separately on the host system:
+
+| Tool | Purpose | Official Documentation |
+| :--- | :--- | :--- |
+| [JADX](https://github.com/skylot/jadx) | DEX to Java decompilation (Tier 1) | [JADX README](https://github.com/skylot/jadx) |
+| [APKTool](https://ibotpeaches.github.io/Apktool/) | Smali/XML resource decoding (Tier 2) | [APKTool Docs](https://ibotpeaches.github.io/Apktool/) |
+| [ADB](https://developer.android.com/tools/adb) | Android Debug Bridge for device communication | [Android ADB Docs](https://developer.android.com/tools/adb) |
+| [Frida](https://frida.re/) | Dynamic instrumentation hooks | [Frida Documentation](https://frida.re/docs/) |
+
+- **Ollama** is required for local AI reasoning. Ensure the model is pulled before starting the backend: `ollama pull qwen2.5-coder:1.5b`
+- Install commands vary by operating system; refer to each tool's official documentation for platform-specific setup instructions.
+- Without these tools installed, static analysis (Androguard fallback) and report generation still function, but decompilation quality and dynamic instrumentation will be unavailable.
 
 ---
 
@@ -299,10 +321,17 @@ The platform includes a dedicated, responsive cybersecurity web application serv
 ### Docker Deployment (Alternative)
 
 Run the entire platform in an isolated container with one command:
+
 ```bash
 docker compose up -d --build
 ```
+
 The web dashboard is instantly accessible at **`http://localhost:8000`**.
+
+> **⚠️ Docker Deployment Notes:**
+> - The compose service expects an **Ollama instance running on the host** at `host.docker.internal:11434` (configured via `LLM_API_URL` in `docker-compose.yml`). Ensure Ollama is running on the host machine before starting the container.
+> - **Advanced Android tooling** (Frida, ADB device access, JADX/APKTool) may require host-level setup or a customized Docker image with these tools installed. The default compose configuration does not bundle all external dynamic analysis tooling.
+> - For dynamic instrumentation against physical devices, you may need additional host configuration (e.g., USB passthrough, network access to ADB).
 
 ---
 
@@ -312,26 +341,31 @@ The web dashboard is instantly accessible at **`http://localhost:8000`**.
 ├── backend/
 │   ├── main.py                     # FastAPI application & scan orchestrator
 │   ├── config.py                   # Configuration and path settings
-│   ├── requirements.txt            # Python dependencies
+│   ├── requirements.txt            # Python dependencies (includes ChromaDB)
 │   ├── knowledge/
 │   │   ├── rag_engine.py           # Hybrid BM25/TF-IDF retriever & knowledge graph
 │   │   ├── llm_client.py           # Local Ollama client & prompt management
+│   │   ├── update_knowledge_base.py # Knowledge base update utility
 │   │   └── security_data/          # OWASP, CWE, CAPEC, MITRE, CISA datasets
 │   ├── modules/
 │   │   ├── static_analysis.py      # Manifest & bytecode regex/pattern analyzer
 │   │   ├── ast_analyzer.py         # Abstract Syntax Tree taint & reflection analysis
+│   │   ├── xref_taint.py           # Cross-reference taint tracking engine
 │   │   ├── reverse_engineering.py  # DEX decompilation & asset extraction
 │   │   ├── storage_analysis.py     # SQLite, SharedPrefs & file permissions audit
 │   │   ├── network_analysis.py     # Cleartext traffic, TLS & certificate checks
 │   │   ├── api_testing.py          # REST/GraphQL endpoint security analysis
 │   │   ├── zero_day_analyzer.py    # Heuristic and behavioral anomaly detection
 │   │   ├── dynamic_analysis.py     # Frida instrumentation orchestration
+│   │   ├── frida_engine.py         # Frida hook injection & runtime instrumentation
 │   │   ├── vulnerability_mapper.py # RAG enrichment & taxonomy correlation
 │   │   ├── risk_assessment.py      # CVSS v3.1 score computation
 │   │   └── report_generator.py     # HTML/JSON audit report rendering
+│   ├── tests/                      # Evaluation scripts (benchmark utilities)
 │   └── utils/
 │       ├── file_handler.py         # APK archive unpacking and validation
 │       └── logger.py               # Structured thread-safe logging
+├── benchmark/                      # Evaluation & benchmarking scripts
 ├── frontend/
 │   ├── index.html                  # Main security analytics dashboard
 │   ├── scan.html                   # Dedicated application scanning console
@@ -341,11 +375,14 @@ The web dashboard is instantly accessible at **`http://localhost:8000`**.
 │   ├── about.html                  # Technical specifications & parameters
 │   ├── app.js                      # Frontend application logic & live log streaming
 │   └── styles.css                  # Cyberpunk dark security theme
-├── docs/                           # 74-section system architecture specifications
+├── docs/                           # System architecture specifications
 ├── figures/                        # High-resolution diagrams & workflow charts
+├── .github/workflows/              # GitHub Actions CI/CD workflows
 ├── .env.example                    # Template environment configuration
+├── .pre-commit-config.yaml         # Pre-commit hook configuration
+├── ARCHITECTURE.md                 # Detailed architecture documentation
 ├── Dockerfile                      # Production container definition
-├── docker-compose.yml              # 1-command container orchestrator
+├── docker-compose.yml              # Container orchestrator (Ollama via host.docker.internal)
 ├── requirements.txt                # Root Python dependencies pointer
 ├── CONTRIBUTING.md                 # Contribution guidelines & coding standards
 ├── SECURITY.md                     # Vulnerability reporting & ethical policies
@@ -355,11 +392,22 @@ The web dashboard is instantly accessible at **`http://localhost:8000`**.
 
 ---
 
+## 🤝 Contributing & Security
+
+Contributions are welcome! Please read the guidelines below before submitting changes:
+
+- **Contributing:** See [`CONTRIBUTING.md`](CONTRIBUTING.md) for coding standards, commit conventions, and the pull request process.
+- **Security Reporting:** If you discover a vulnerability in this platform, please follow the responsible disclosure process outlined in [`SECURITY.md`](SECURITY.md). Do not open a public issue for security-sensitive findings.
+
+---
+
 ## 📜 License & Disclaimer
 
 ### License
+
 This project is licensed under the **GNU General Public License v3.0 (GPL-3.0)**. See the [`LICENSE`](LICENSE) file for complete terms. Under this license, you are free to run, inspect, modify, and redistribute this platform, provided that any derivative works are also released under the GNU GPL v3.0.
 
 ### Ethical & Legal Disclaimer
+
 > [!IMPORTANT]
 > This platform is developed strictly for **authorized security testing, educational research, and defensive hardening**. Scanning mobile applications without prior explicit written permission from the application owner is strictly prohibited and may violate local and international cyber laws. The project developers and maintainers assume no liability for misuse, unauthorized assessments, or damages resulting from the use of this software.
