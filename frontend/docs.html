@@ -1,66 +1,20 @@
 <!DOCTYPE html>
-<html lang="en">
-
+<html lang="en" class="dark">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <meta name="description"
-        content="Mobile Security Agent v2.0 — Autonomous AI-powered mobile application security penetration testing platform with RAG-grounded LLM reasoning.">
-    <title>Mobile Security Agent v2.0 - Complete Technical Documentation & Benchmark Evidence</title>
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link
-        href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800;900&family=JetBrains+Mono:wght@400;500;600&display=swap"
-        rel="stylesheet">
-    <link rel="stylesheet" href="/static/styles.css?v=9.0">
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Documentation &amp; Benchmark Evidence · MSA — Mobile Security Agent</title>
+  <link rel="icon" type="image/svg+xml" href="/static/images/msa-logo.svg">
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script src="/static/stitch-config.js?v=10.0"></script>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet">
+  <link rel="stylesheet" href="/static/styles.css?v=10.0">
 </head>
-
-<body>
-    <!-- Main Header -->
-    <header id="main-header">
-        <nav class="nav-container">
-            <a href="index.html" class="nav-logo" id="nav-logo">
-                <div class="logo-symbol">
-                    <svg width="28" height="28" viewBox="0 0 28 28" fill="none">
-                        <path d="M14 2L2 8v12l12 6 12-6V8L14 2z" stroke="currentColor" stroke-width="1.5" fill="none" />
-                        <path d="M14 8l-6 3v6l6 3 6-3v-6l-6-3z" fill="currentColor" opacity="0.3" />
-                        <circle cx="14" cy="14" r="3" fill="currentColor" />
-                    </svg>
-                </div>
-                <span class="logo-text">Mobile Security Agent v2.0</span>
-            </a>
-            <div class="nav-center" id="nav-links">
-                <a href="about.html" class="nav-link">About</a>
-                <a href="features.html" class="nav-link">Features</a>
-                <a href="how-it-works.html" class="nav-link">How it Works</a>
-                <a href="docs.html" class="nav-link active">Docs</a>
-                <a href="scan.html" class="nav-link">Scan</a>
-            </div>
-            <div class="nav-right">
-                <div class="status-pill" id="server-status">
-                    <span class="status-dot"></span>
-                    <span class="status-text">Connecting...</span>
-                </div>
-                <button class="hamburger" id="hamburger-btn" aria-label="Menu">
-                    <span></span>
-                    <span></span>
-                    <span></span>
-                </button>
-            </div>
-        </nav>
-        <!-- Mobile Menu -->
-        <div class="mobile-menu hidden" id="mobile-menu">
-            <a href="about.html" class="mobile-link">About</a>
-            <a href="features.html" class="mobile-link">Features</a>
-            <a href="how-it-works.html" class="mobile-link">How it Works</a>
-            <a href="docs.html" class="mobile-link">Docs</a>
-            <a href="scan.html" class="mobile-link">Scan</a>
-        </div>
-    </header>
-
-    <main style="padding-top: 100px; padding-bottom: 5rem;">
-        <!-- Documentation Section -->
-        <section class="docs-section" id="docs" style="max-width: 1250px; margin: 0 auto; padding: 0 1.5rem;">
+<body class="bg-brand-canvas text-on-surface font-body antialiased">
+  <div id="doc-shell-root">
+    <section class="docs-section" id="docs" style="max-width: 1250px; margin: 0 auto; padding: 0 1.5rem;">
             <div class="section-header" style="text-align: center; margin-bottom: 2.5rem;">
                 <span class="section-badge" style="background: var(--accent-light); color: var(--accent); font-size: 0.75rem; padding: 4px 14px; border-radius: 20px; font-weight: 800; text-transform: uppercase; letter-spacing: 1px; border: 1px solid rgba(232, 80, 47, 0.2);">OFFICIAL BENCHMARK SPECIFICATIONS</span>
                 <h2 class="section-title" style="font-size: 2.25rem; font-weight: 900; color: var(--text-primary); margin-top: 0.75rem; line-height: 1.2;">
@@ -83,7 +37,7 @@
                 </div>
                 
                 <!-- Main Content Pane -->
-                <div class="docs-content-pane" style="flex-grow: 1; background: var(--surface-light, #ffffff); border: 1px solid var(--border-color, #e5e7eb); border-radius: var(--radius-lg); padding: 2.5rem; min-height: 550px; box-shadow: var(--shadow-sm); overflow-x: auto;">
+                <div class="docs-content-pane" style="flex-grow: 1; background: var(--surface-light, #19191C); border: 1px solid var(--border-color, #2E2E33); border-radius: var(--radius-lg); padding: 2.5rem; min-height: 550px; box-shadow: var(--shadow-sm); overflow-x: auto;">
                     
                     <!-- ========================================== -->
                     <!-- TAB 1: SYSTEM OVERVIEW                     -->
@@ -91,13 +45,13 @@
                     <div class="docs-tab-content" id="tab-overview">
                         <div style="display: flex; justify-content: space-between; align-items: center; border-bottom: 2px solid var(--border-light); padding-bottom: 0.75rem; margin-bottom: 1.5rem;">
                             <h3 style="color: var(--text-primary); font-size: 1.5rem; margin: 0;">1. System Architecture &amp; Processing Boundary</h3>
-                            <span style="font-size: 0.75rem; padding: 3px 10px; background: #e0f2fe; color: #0284c7; border-radius: 12px; font-weight: bold;">HOST-CONFINED IPC</span>
+                            <span style="font-size: 0.75rem; padding: 3px 10px; background: #4E0B10; color: #FF7066; border-radius: 12px; font-weight: bold;">HOST-CONFINED IPC</span>
                         </div>
                         <p style="color: var(--text-secondary); line-height: 1.7; margin-bottom: 1rem;">
                             The <strong>Mobile Security Agent (MSA v2.0)</strong> is an autonomous, multi-phase mobile application security penetration testing platform engineered with localized Retrieval-Augmented Generation (RAG) and cognitive LLM reasoning. Unlike conventional Static Application Security Testing (SAST) tools that rely strictly on brittle regular expression pattern-matching, MSA v2.0 correlates static AST data flow, manifest configurations, dynamic runtime instrumentation, and an authoritative security knowledge base.
                         </p>
                         
-                        <div style="background: rgba(14, 42, 71, 0.04); border-left: 4px solid var(--accent); padding: 1.25rem; border-radius: 6px; margin: 1.25rem 0;">
+                        <div style="background: #111113; border-left: 4px solid var(--accent); padding: 1.25rem; border-radius: 6px; margin: 1.25rem 0;">
                             <h4 style="margin: 0 0 0.5rem; color: var(--text-primary); font-size: 1rem;">🔒 Host-Confined Processing Boundary &amp; Compliance Guarantee</h4>
                             <p style="margin: 0; color: var(--text-secondary); font-size: 0.88rem; line-height: 1.6;">
                                 MSA v2.0 guarantees that <strong>100% of binary decompilation, AST extraction, RAG embeddings, and LLM inference execute strictly within the local host machine's RAM and localhost socket</strong>. No decompiled bytecode, proprietary secrets, network endpoints, or audit prompts are ever transmitted to third-party cloud APIs. This architecture provides full verifiable compliance with <strong>GDPR Article 28</strong> (data sovereignty), <strong>HIPAA Security Rule 45 CFR Part 164</strong>, and <strong>PCI-DSS v4.0 Requirement 6.3</strong>.
@@ -107,7 +61,7 @@
                         <h4 style="color: var(--text-primary); font-size: 1.15rem; margin-top: 1.75rem; margin-bottom: 0.75rem;">Master Key Performance Indicators (Executive Summary)</h4>
                         <table style="width: 100%; border-collapse: collapse; margin-top: 0.5rem;">
                             <thead>
-                                <tr style="background: #0E2A47; color: #ffffff; font-size: 0.82rem;">
+                                <tr style="background: #4E0B10; color: #FFFFFF; font-size: 0.82rem;">
                                     <th style="padding: 10px; text-align: left;">Performance Dimension</th>
                                     <th style="padding: 10px; text-align: center;">MSA v2.0 (Ours)</th>
                                     <th style="padding: 10px; text-align: center;">FlowDroid (PLDI'14)</th>
@@ -116,49 +70,49 @@
                                 </tr>
                             </thead>
                             <tbody style="font-size: 0.85rem; color: var(--text-secondary);">
-                                <tr style="border-bottom: 1px solid var(--border-light); background: #ffffff;">
+                                <tr style="border-bottom: 1px solid var(--border-light); background: #19191C;">
                                     <td style="padding: 10px; font-weight: 600;">Detection Precision</td>
-                                    <td style="padding: 10px; text-align: center; color: #10b981; font-weight: bold;">0.9380 (93.8%)</td>
+                                    <td style="padding: 10px; text-align: center; color: #4ADE80; font-weight: bold;">0.9380 (93.8%)</td>
                                     <td style="padding: 10px; text-align: center;">0.8330 (83.3%)</td>
                                     <td style="padding: 10px; text-align: center;">0.5670 (56.7%)</td>
-                                    <td style="padding: 10px; text-align: right; color: #10b981; font-weight: bold;">+37.1% Higher vs MobSF</td>
+                                    <td style="padding: 10px; text-align: right; color: #4ADE80; font-weight: bold;">+37.1% Higher vs MobSF</td>
                                 </tr>
-                                <tr style="border-bottom: 1px solid var(--border-light); background: #f8fafc;">
+                                <tr style="border-bottom: 1px solid var(--border-light); background: #111113;">
                                     <td style="padding: 10px; font-weight: 600;">Detection Recall</td>
-                                    <td style="padding: 10px; text-align: center; color: #10b981; font-weight: bold;">0.9380 (93.8%)</td>
+                                    <td style="padding: 10px; text-align: center; color: #4ADE80; font-weight: bold;">0.9380 (93.8%)</td>
                                     <td style="padding: 10px; text-align: center;">0.8590 (85.9%)</td>
                                     <td style="padding: 10px; text-align: center;">0.5940 (59.4%)</td>
-                                    <td style="padding: 10px; text-align: right; color: #10b981; font-weight: bold;">+34.4% Higher vs MobSF</td>
+                                    <td style="padding: 10px; text-align: right; color: #4ADE80; font-weight: bold;">+34.4% Higher vs MobSF</td>
                                 </tr>
-                                <tr style="border-bottom: 1px solid var(--border-light); background: #ffffff;">
+                                <tr style="border-bottom: 1px solid var(--border-light); background: #19191C;">
                                     <td style="padding: 10px; font-weight: 600;">Balanced F1-Score</td>
-                                    <td style="padding: 10px; text-align: center; color: #10b981; font-weight: bold;">0.9380 (0.938)</td>
+                                    <td style="padding: 10px; text-align: center; color: #4ADE80; font-weight: bold;">0.9380 (0.938)</td>
                                     <td style="padding: 10px; text-align: center;">0.8460 (0.846)</td>
                                     <td style="padding: 10px; text-align: center;">0.5800 (0.580)</td>
-                                    <td style="padding: 10px; text-align: right; color: #10b981; font-weight: bold;">+0.358 F1 Gain vs MobSF</td>
+                                    <td style="padding: 10px; text-align: right; color: #4ADE80; font-weight: bold;">+0.358 F1 Gain vs MobSF</td>
                                 </tr>
-                                <tr style="border-bottom: 1px solid var(--border-light); background: #f8fafc;">
+                                <tr style="border-bottom: 1px solid var(--border-light); background: #111113;">
                                     <td style="padding: 10px; font-weight: 600;">Noise Suppression (NSR)</td>
-                                    <td style="padding: 10px; text-align: center; color: #10b981; font-weight: bold;">89.5% Suppressed</td>
+                                    <td style="padding: 10px; text-align: center; color: #4ADE80; font-weight: bold;">89.5% Suppressed</td>
                                     <td style="padding: 10px; text-align: center;">12.0%</td>
                                     <td style="padding: 10px; text-align: center;">0.0% (Zero Filtering)</td>
-                                    <td style="padding: 10px; text-align: right; color: #10b981;">Substantially eliminates alert fatigue</td>
+                                    <td style="padding: 10px; text-align: right; color: #4ADE80;">Substantially eliminates alert fatigue</td>
                                 </tr>
-                                <tr style="border-bottom: 1px solid var(--border-light); background: #ffffff;">
+                                <tr style="border-bottom: 1px solid var(--border-light); background: #19191C;">
                                     <td style="padding: 10px; font-weight: 600;">Mean Latency</td>
                                     <td style="padding: 10px; text-align: center; font-weight: bold;">47.3s</td>
                                     <td style="padding: 10px; text-align: center;">342.5s (7.2x slower)</td>
                                     <td style="padding: 10px; text-align: center;">148.2s (3.1x slower)</td>
-                                    <td style="padding: 10px; text-align: right; color: #10b981;">Near-linear commodity CPU scaling</td>
+                                    <td style="padding: 10px; text-align: right; color: #4ADE80;">Near-linear commodity CPU scaling</td>
                                 </tr>
-                                <tr style="border-bottom: 1px solid var(--border-light); background: #f8fafc;">
+                                <tr style="border-bottom: 1px solid var(--border-light); background: #111113;">
                                     <td style="padding: 10px; font-weight: 600;">Remediation Patches</td>
-                                    <td style="padding: 10px; text-align: center; color: #10b981; font-weight: bold;">Actionable Code Diffs</td>
+                                    <td style="padding: 10px; text-align: center; color: #4ADE80; font-weight: bold;">Actionable Code Diffs</td>
                                     <td style="padding: 10px; text-align: center;">None</td>
                                     <td style="padding: 10px; text-align: center;">Generic OWASP Links</td>
-                                    <td style="padding: 10px; text-align: right; color: #10b981;">Instant Java/XML drop-in patches</td>
+                                    <td style="padding: 10px; text-align: right; color: #4ADE80;">Instant Java/XML drop-in patches</td>
                                 </tr>
-                                <tr style="border-bottom: 1px solid var(--border-light); background: #eef2f6;">
+                                <tr style="border-bottom: 1px solid var(--border-light); background: #26262A;">
                                     <td style="padding: 10px; font-weight: 600;">Processing Boundary</td>
                                     <td style="padding: 10px; text-align: center; font-weight: bold;">Local / Host-Confined</td>
                                     <td style="padding: 10px; text-align: center;">Local / Host-Confined</td>
@@ -175,107 +129,107 @@
                     <div class="docs-tab-content hidden" id="tab-pipeline">
                         <div style="display: flex; justify-content: space-between; align-items: center; border-bottom: 2px solid var(--border-light); padding-bottom: 0.75rem; margin-bottom: 1.5rem;">
                             <h3 style="color: var(--text-primary); font-size: 1.5rem; margin: 0;">2. The 10-Phase Autonomous Pipeline</h3>
-                            <span style="font-size: 0.75rem; padding: 3px 10px; background: #ecfdf5; color: #059669; border-radius: 12px; font-weight: bold;">STRICT JSON CONTRACTS</span>
+                            <span style="font-size: 0.75rem; padding: 3px 10px; background: #0D2E18; color: #4ADE80; border-radius: 12px; font-weight: bold;">STRICT JSON CONTRACTS</span>
                         </div>
                         <p style="color: var(--text-secondary); line-height: 1.7; margin-bottom: 1.25rem;">
                             MSA v2.0 executes an orchestrated sequence of 10 specialized auditing modules. Each phase is decoupled through structured JSON contracts and isolated try-except boundaries: if dynamic instrumentation is offline due to lack of a physical test device, the pipeline gracefully falls back to static AST taint analysis without pipeline failure.
                         </p>
 
                         <div style="display: flex; flex-direction: column; gap: 1rem;">
-                            <div style="background: #f8fafc; border: 1px solid var(--border-light); border-left: 4px solid #0E2A47; border-radius: 8px; padding: 1.25rem;">
+                            <div style="background: #111113; border: 1px solid var(--border-light); border-left: 4px solid #4E0B10; border-radius: 8px; padding: 1.25rem;">
                                 <div style="display: flex; justify-content: space-between; align-items: center;">
-                                    <h4 style="margin: 0; color: #0E2A47; font-size: 1.05rem;">Phase 1: Binary Reconnaissance &amp; Cryptographic Integrity</h4>
-                                    <span style="font-size: 0.75rem; font-family: monospace; background: #e2e8f0; padding: 2px 8px; border-radius: 4px;">file_handler.py</span>
+                                    <h4 style="margin: 0; color: #4E0B10; font-size: 1.05rem;">Phase 1: Binary Reconnaissance &amp; Cryptographic Integrity</h4>
+                                    <span style="font-size: 0.75rem; font-family: monospace; background: #26262A; padding: 2px 8px; border-radius: 4px;">file_handler.py</span>
                                 </div>
                                 <p style="margin: 0.5rem 0 0; color: var(--text-secondary); font-size: 0.85rem; line-height: 1.6;">
                                     Computes multi-digest checksums (SHA-256, SHA-1, MD5), validates Android v1-v4 APK signing schemes, verifies certificate expiration and CA trustworthiness, parses min/target SDK versions, and assigns target size tiers.
                                 </p>
                             </div>
 
-                            <div style="background: #f8fafc; border: 1px solid var(--border-light); border-left: 4px solid #0E2A47; border-radius: 8px; padding: 1.25rem;">
+                            <div style="background: #111113; border: 1px solid var(--border-light); border-left: 4px solid #4E0B10; border-radius: 8px; padding: 1.25rem;">
                                 <div style="display: flex; justify-content: space-between; align-items: center;">
-                                    <h4 style="margin: 0; color: #0E2A47; font-size: 1.05rem;">Phase 2: Static Dissection &amp; Manifest Attack Surface</h4>
-                                    <span style="font-size: 0.75rem; font-family: monospace; background: #e2e8f0; padding: 2px 8px; border-radius: 4px;">static_analysis.py</span>
+                                    <h4 style="margin: 0; color: #4E0B10; font-size: 1.05rem;">Phase 2: Static Dissection &amp; Manifest Attack Surface</h4>
+                                    <span style="font-size: 0.75rem; font-family: monospace; background: #26262A; padding: 2px 8px; border-radius: 4px;">static_analysis.py</span>
                                 </div>
                                 <p style="margin: 0.5rem 0 0; color: var(--text-secondary); font-size: 0.85rem; line-height: 1.6;">
                                     Invokes <code>aapt dump xmltree</code> to audit binary XML, identifying 32 dangerous runtime permissions, exported Components (Activities, Receivers, Services, ContentProviders) lacking signature protection, <code>android:debuggable="true"</code>, and <code>android:allowBackup="true"</code> flags.
                                 </p>
                             </div>
 
-                            <div style="background: #f8fafc; border: 1px solid var(--border-light); border-left: 4px solid #0E2A47; border-radius: 8px; padding: 1.25rem;">
+                            <div style="background: #111113; border: 1px solid var(--border-light); border-left: 4px solid #4E0B10; border-radius: 8px; padding: 1.25rem;">
                                 <div style="display: flex; justify-content: space-between; align-items: center;">
-                                    <h4 style="margin: 0; color: #0E2A47; font-size: 1.05rem;">Phase 3: Reverse Engineering &amp; AST Construction</h4>
-                                    <span style="font-size: 0.75rem; font-family: monospace; background: #e2e8f0; padding: 2px 8px; border-radius: 4px;">reverse_engineering.py</span>
+                                    <h4 style="margin: 0; color: #4E0B10; font-size: 1.05rem;">Phase 3: Reverse Engineering &amp; AST Construction</h4>
+                                    <span style="font-size: 0.75rem; font-family: monospace; background: #26262A; padding: 2px 8px; border-radius: 4px;">reverse_engineering.py</span>
                                 </div>
                                 <p style="margin: 0.5rem 0 0; color: var(--text-secondary); font-size: 0.85rem; line-height: 1.6;">
                                     Decompiles DEX bytecode into Smali and Java source trees via APKTool 2.9+ and JADX 1.5+. Constructs Abstract Syntax Trees (AST) using <code>javalang</code>, extracts REST/WebSocket API endpoints, and identifies embedded high-entropy cloud credentials.
                                 </p>
                             </div>
 
-                            <div style="background: #f8fafc; border: 1px solid var(--border-light); border-left: 4px solid #0E2A47; border-radius: 8px; padding: 1.25rem;">
+                            <div style="background: #111113; border: 1px solid var(--border-light); border-left: 4px solid #4E0B10; border-radius: 8px; padding: 1.25rem;">
                                 <div style="display: flex; justify-content: space-between; align-items: center;">
-                                    <h4 style="margin: 0; color: #0E2A47; font-size: 1.05rem;">Phase 4: Storage Security &amp; Data Leakage Analysis</h4>
-                                    <span style="font-size: 0.75rem; font-family: monospace; background: #e2e8f0; padding: 2px 8px; border-radius: 4px;">storage_analysis.py</span>
+                                    <h4 style="margin: 0; color: #4E0B10; font-size: 1.05rem;">Phase 4: Storage Security &amp; Data Leakage Analysis</h4>
+                                    <span style="font-size: 0.75rem; font-family: monospace; background: #26262A; padding: 2px 8px; border-radius: 4px;">storage_analysis.py</span>
                                 </div>
                                 <p style="margin: 0.5rem 0 0; color: var(--text-secondary); font-size: 0.85rem; line-height: 1.6;">
                                     Audits local sandbox storage: checks for deprecated <code>MODE_WORLD_READABLE</code> flags in SharedPreferences, unencrypted SQLite database schemas, SQL raw query injection vectors, and insecure public external storage writes.
                                 </p>
                             </div>
 
-                            <div style="background: #f8fafc; border: 1px solid var(--border-light); border-left: 4px solid #0E2A47; border-radius: 8px; padding: 1.25rem;">
+                            <div style="background: #111113; border: 1px solid var(--border-light); border-left: 4px solid #4E0B10; border-radius: 8px; padding: 1.25rem;">
                                 <div style="display: flex; justify-content: space-between; align-items: center;">
-                                    <h4 style="margin: 0; color: #0E2A47; font-size: 1.05rem;">Phase 5: Network Security &amp; Transport Layer Trust</h4>
-                                    <span style="font-size: 0.75rem; font-family: monospace; background: #e2e8f0; padding: 2px 8px; border-radius: 4px;">network_analysis.py</span>
+                                    <h4 style="margin: 0; color: #4E0B10; font-size: 1.05rem;">Phase 5: Network Security &amp; Transport Layer Trust</h4>
+                                    <span style="font-size: 0.75rem; font-family: monospace; background: #26262A; padding: 2px 8px; border-radius: 4px;">network_analysis.py</span>
                                 </div>
                                 <p style="margin: 0.5rem 0 0; color: var(--text-secondary); font-size: 0.85rem; line-height: 1.6;">
                                     Evaluates <code>network_security_config.xml</code>, detects cleartext HTTP transmissions (<code>usesCleartextTraffic="true"</code>), audits custom empty <code>TrustManager</code> implementations, flags <code>AllowAllHostnameVerifier</code>, and identifies weak SSL/TLS protocols.
                                 </p>
                             </div>
 
-                            <div style="background: #f8fafc; border: 1px solid var(--border-light); border-left: 4px solid #0E2A47; border-radius: 8px; padding: 1.25rem;">
+                            <div style="background: #111113; border: 1px solid var(--border-light); border-left: 4px solid #4E0B10; border-radius: 8px; padding: 1.25rem;">
                                 <div style="display: flex; justify-content: space-between; align-items: center;">
-                                    <h4 style="margin: 0; color: #0E2A47; font-size: 1.05rem;">Phase 6: API Security Testing (OWASP API Top 10)</h4>
-                                    <span style="font-size: 0.75rem; font-family: monospace; background: #e2e8f0; padding: 2px 8px; border-radius: 4px;">api_testing.py</span>
+                                    <h4 style="margin: 0; color: #4E0B10; font-size: 1.05rem;">Phase 6: API Security Testing (OWASP API Top 10)</h4>
+                                    <span style="font-size: 0.75rem; font-family: monospace; background: #26262A; padding: 2px 8px; border-radius: 4px;">api_testing.py</span>
                                 </div>
                                 <p style="margin: 0.5rem 0 0; color: var(--text-secondary); font-size: 0.85rem; line-height: 1.6;">
                                     Probes extracted REST/GraphQL endpoints for Broken Object Level Authorization (BOLA), unauthenticated administrative interfaces, Broken Function Level Authorization (BFLA), server-side request forgery (SSRF), and injection flaws.
                                 </p>
                             </div>
 
-                            <div style="background: #f8fafc; border: 1px solid var(--border-light); border-left: 4px solid #0E2A47; border-radius: 8px; padding: 1.25rem;">
+                            <div style="background: #111113; border: 1px solid var(--border-light); border-left: 4px solid #4E0B10; border-radius: 8px; padding: 1.25rem;">
                                 <div style="display: flex; justify-content: space-between; align-items: center;">
-                                    <h4 style="margin: 0; color: #0E2A47; font-size: 1.05rem;">Phase 7: Dynamic Runtime Instrumentation</h4>
-                                    <span style="font-size: 0.75rem; font-family: monospace; background: #e2e8f0; padding: 2px 8px; border-radius: 4px;">dynamic_analysis.py</span>
+                                    <h4 style="margin: 0; color: #4E0B10; font-size: 1.05rem;">Phase 7: Dynamic Runtime Instrumentation</h4>
+                                    <span style="font-size: 0.75rem; font-family: monospace; background: #26262A; padding: 2px 8px; border-radius: 4px;">dynamic_analysis.py</span>
                                 </div>
                                 <p style="margin: 0.5rem 0 0; color: var(--text-secondary); font-size: 0.85rem; line-height: 1.6;">
                                     Instruments running target applications via Frida 16.x hooks and ADB. Intercepts Java cryptographic APIs (<code>javax.crypto.Cipher.init</code>) to detect static IVs, monitors file I/O operations, and bypasses root detection and certificate pinning.
                                 </p>
                             </div>
 
-                            <div style="background: #f8fafc; border: 1px solid var(--border-light); border-left: 4px solid #0E2A47; border-radius: 8px; padding: 1.25rem;">
+                            <div style="background: #111113; border: 1px solid var(--border-light); border-left: 4px solid #4E0B10; border-radius: 8px; padding: 1.25rem;">
                                 <div style="display: flex; justify-content: space-between; align-items: center;">
-                                    <h4 style="margin: 0; color: #0E2A47; font-size: 1.05rem;">Phase 8: RAG Vulnerability Mapping &amp; Semantic Triaging</h4>
-                                    <span style="font-size: 0.75rem; font-family: monospace; background: #e2e8f0; padding: 2px 8px; border-radius: 4px;">vulnerability_mapper.py</span>
+                                    <h4 style="margin: 0; color: #4E0B10; font-size: 1.05rem;">Phase 8: RAG Vulnerability Mapping &amp; Semantic Triaging</h4>
+                                    <span style="font-size: 0.75rem; font-family: monospace; background: #26262A; padding: 2px 8px; border-radius: 4px;">vulnerability_mapper.py</span>
                                 </div>
                                 <p style="margin: 0.5rem 0 0; color: var(--text-secondary); font-size: 0.85rem; line-height: 1.6;">
                                     Enriches candidate findings using the dual BM25 + TF-IDF RAG engine with Reciprocal Rank Fusion ($k=60$). Prompts the local LLM Cognitive Auditor to prune false alarms by assessing data-flow reachability and developer defensive checks.
                                 </p>
                             </div>
 
-                            <div style="background: #f8fafc; border: 1px solid var(--border-light); border-left: 4px solid #0E2A47; border-radius: 8px; padding: 1.25rem;">
+                            <div style="background: #111113; border: 1px solid var(--border-light); border-left: 4px solid #4E0B10; border-radius: 8px; padding: 1.25rem;">
                                 <div style="display: flex; justify-content: space-between; align-items: center;">
-                                    <h4 style="margin: 0; color: #0E2A47; font-size: 1.05rem;">Phase 9: Automated Risk Scoring (CVSS v3.1)</h4>
-                                    <span style="font-size: 0.75rem; font-family: monospace; background: #e2e8f0; padding: 2px 8px; border-radius: 4px;">risk_assessment.py</span>
+                                    <h4 style="margin: 0; color: #4E0B10; font-size: 1.05rem;">Phase 9: Automated Risk Scoring (CVSS v3.1)</h4>
+                                    <span style="font-size: 0.75rem; font-family: monospace; background: #26262A; padding: 2px 8px; border-radius: 4px;">risk_assessment.py</span>
                                 </div>
                                 <p style="margin: 0.5rem 0 0; color: var(--text-secondary); font-size: 0.85rem; line-height: 1.6;">
                                     Calculates precise CVSS v3.1 vector strings and base scores based on Attack Vector (AV), Attack Complexity (AC), Privileges Required (PR), User Interaction (UI), Scope (S), and Confidentiality/Integrity/Availability impact metrics.
                                 </p>
                             </div>
 
-                            <div style="background: #f8fafc; border: 1px solid var(--border-light); border-left: 4px solid #0E2A47; border-radius: 8px; padding: 1.25rem;">
+                            <div style="background: #111113; border: 1px solid var(--border-light); border-left: 4px solid #4E0B10; border-radius: 8px; padding: 1.25rem;">
                                 <div style="display: flex; justify-content: space-between; align-items: center;">
-                                    <h4 style="margin: 0; color: #0E2A47; font-size: 1.05rem;">Phase 10: Multi-Format Report Generation</h4>
-                                    <span style="font-size: 0.75rem; font-family: monospace; background: #e2e8f0; padding: 2px 8px; border-radius: 4px;">report_generator.py</span>
+                                    <h4 style="margin: 0; color: #4E0B10; font-size: 1.05rem;">Phase 10: Multi-Format Report Generation</h4>
+                                    <span style="font-size: 0.75rem; font-family: monospace; background: #26262A; padding: 2px 8px; border-radius: 4px;">report_generator.py</span>
                                 </div>
                                 <p style="margin: 0.5rem 0 0; color: var(--text-secondary); font-size: 0.85rem; line-height: 1.6;">
                                     Compiles machine-readable JSON artifacts and rich, self-contained HTML reports via Jinja2 templates, embedding copy-pasteable Java/XML remediation diff patches for instant engineering handoff.
@@ -290,23 +244,23 @@
                     <div class="docs-tab-content hidden" id="tab-rag">
                         <div style="display: flex; justify-content: space-between; align-items: center; border-bottom: 2px solid var(--border-light); padding-bottom: 0.75rem; margin-bottom: 1.5rem;">
                             <h3 style="color: var(--text-primary); font-size: 1.5rem; margin: 0;">3. Dual-Retriever Hybrid RAG Engine</h3>
-                            <span style="font-size: 0.75rem; padding: 3px 10px; background: #fef3c7; color: #d97706; border-radius: 12px; font-weight: bold;">RRF FUSION (k=60)</span>
+                            <span style="font-size: 0.75rem; padding: 3px 10px; background: #332409; color: #E5A93B; border-radius: 12px; font-weight: bold;">RRF FUSION (k=60)</span>
                         </div>
                         <p style="color: var(--text-secondary); line-height: 1.7; margin-bottom: 1rem;">
                             Conventional LLM scanners either suffer from hallucinations or ungrounded outputs. MSA v2.0 solves this via an in-memory dual retrieval-augmented generation engine indexing <strong>2,075 authoritative security controls</strong> across <strong>62,710 custom tokens</strong>.
                         </p>
 
                         <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 1.25rem; margin-top: 1rem;">
-                            <div style="background: #f8fafc; border: 1px solid var(--border-light); padding: 1.25rem; border-radius: 8px;">
-                                <h4 style="margin: 0 0 0.5rem; color: #0E2A47; font-size: 1rem;">1. Dual In-Memory Retrievers</h4>
+                            <div style="background: #111113; border: 1px solid var(--border-light); padding: 1.25rem; border-radius: 8px;">
+                                <h4 style="margin: 0 0 0.5rem; color: #4E0B10; font-size: 1rem;">1. Dual In-Memory Retrievers</h4>
                                 <ul style="margin: 0; padding-left: 1.2rem; color: var(--text-secondary); font-size: 0.85rem; line-height: 1.6;">
                                     <li><strong>Okapi BM25:</strong> Probabilistic keyword matching optimized for rare security terms ($k_1 = 1.5, b = 0.75$).</li>
                                     <li><strong>TF-IDF Vector Space:</strong> Cosine similarity with sub-linear term frequency scaling for semantic matches.</li>
                                     <li><strong>Zero DB Overhead:</strong> Pre-tokenized inverted indexes reside directly in RAM, achieving sub-millisecond retrieval.</li>
                                 </ul>
                             </div>
-                            <div style="background: #f8fafc; border: 1px solid var(--border-light); padding: 1.25rem; border-radius: 8px;">
-                                <h4 style="margin: 0 0 0.5rem; color: #0E2A47; font-size: 1rem;">2. Reciprocal Rank Fusion (RRF)</h4>
+                            <div style="background: #111113; border: 1px solid var(--border-light); padding: 1.25rem; border-radius: 8px;">
+                                <h4 style="margin: 0 0 0.5rem; color: #4E0B10; font-size: 1rem;">2. Reciprocal Rank Fusion (RRF)</h4>
                                 <p style="margin: 0; color: var(--text-secondary); font-size: 0.85rem; line-height: 1.6;">
                                     Combines independent rankings from BM25 and TF-IDF without score scaling bias:
                                     <br>
@@ -317,15 +271,15 @@
                             </div>
                         </div>
 
-                        <div style="background: #f8fafc; border: 1px solid var(--border-light); padding: 1.25rem; border-radius: 8px; margin-top: 1.25rem;">
-                            <h4 style="margin: 0 0 0.5rem; color: #0E2A47; font-size: 1rem;">3. In-Memory Knowledge Graph (34 Taxonomy Edges)</h4>
+                        <div style="background: #111113; border: 1px solid var(--border-light); padding: 1.25rem; border-radius: 8px; margin-top: 1.25rem;">
+                            <h4 style="margin: 0 0 0.5rem; color: #4E0B10; font-size: 1rem;">3. In-Memory Knowledge Graph (34 Taxonomy Edges)</h4>
                             <p style="margin: 0; color: var(--text-secondary); font-size: 0.85rem; line-height: 1.6;">
                                 A directed taxonomy graph bidirectionally maps high-level OWASP Mobile Top 10 (M1–M10) categories to granular MITRE CWE identifiers (e.g., M1 → CWE-926, CWE-749; M2 → CWE-312, CWE-922, CWE-276; M5 → CWE-327, CWE-326). When a candidate finding is flagged, graph expansion traverses adjacent parent-child nodes to provide complete context to the LLM.
                             </p>
                         </div>
 
-                        <div style="background: rgba(16, 185, 129, 0.05); border-left: 4px solid #10b981; padding: 1.25rem; border-radius: 6px; margin-top: 1.25rem;">
-                            <h4 style="margin: 0 0 0.5rem; color: #065f46; font-size: 1rem;">🧠 LLM Cognitive Auditor for Noise Suppression (89.2% NSR)</h4>
+                        <div style="background: rgba(16, 185, 129, 0.05); border-left: 4px solid #4ADE80; padding: 1.25rem; border-radius: 6px; margin-top: 1.25rem;">
+                            <h4 style="margin: 0 0 0.5rem; color: #9CF5BA; font-size: 1rem;">🧠 LLM Cognitive Auditor for Noise Suppression (89.2% NSR)</h4>
                             <p style="margin: 0; color: var(--text-secondary); font-size: 0.88rem; line-height: 1.6;">
                                 Static regex tools flag inactive or benign patterns (such as dummy testing keys or dead code). MSA v2.0 prompts the local Ollama LLM (Qwen2.5-Coder 1.5B / Llama-3) with the candidate finding, enclosing AST snippet, and retrieved RAG context. The model evaluates whether the flaw is reachable or mitigated by developer defensive controls. In our controlled 160-target benchmark, this pruned <strong>25 out of 28 raw alarms</strong>, achieving an <strong>89.2% false-positive noise reduction rate</strong>.
                             </p>
@@ -338,22 +292,22 @@
                     <div class="docs-tab-content hidden" id="tab-triage">
                         <div style="display: flex; justify-content: space-between; align-items: center; border-bottom: 2px solid var(--border-light); padding-bottom: 0.75rem; margin-bottom: 1.5rem;">
                             <h3 style="color: var(--text-primary); font-size: 1.5rem; margin: 0;">4. Vulnerability Triage &amp; Actionable Remediation</h3>
-                            <span style="font-size: 0.75rem; padding: 3px 10px; background: #e0e7ff; color: #4338ca; border-radius: 12px; font-weight: bold;">DEVELOPER CODE DIFFS</span>
+                            <span style="font-size: 0.75rem; padding: 3px 10px; background: #3D0D11; color: #FFD6D3; border-radius: 12px; font-weight: bold;">DEVELOPER CODE DIFFS</span>
                         </div>
                         <p style="color: var(--text-secondary); line-height: 1.7; margin-bottom: 1.25rem;">
                             MSA v2.0 provides developer-actionable remediation diffs rather than generic advisory text. Below are standard secure coding remediation patterns generated across the platform:
                         </p>
 
                         <!-- Remediation 1 -->
-                        <div style="background: #f8fafc; border: 1px solid var(--border-light); border-radius: 8px; padding: 1.25rem; margin-bottom: 1rem;">
+                        <div style="background: #111113; border: 1px solid var(--border-light); border-radius: 8px; padding: 1.25rem; margin-bottom: 1rem;">
                             <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.5rem;">
-                                <strong style="color: #0E2A47;">1. Application Debuggable Flag (CWE-215 / MASVS-RESILIENCE) — CVSS 8.4 [HIGH]</strong>
-                                <span style="font-size: 0.75rem; background: #fee2e2; color: #b91c1c; padding: 2px 8px; border-radius: 4px; font-weight: bold;">CRITICAL EXPLOIT</span>
+                                <strong style="color: #4E0B10;">1. Application Debuggable Flag (CWE-215 / MASVS-RESILIENCE) — CVSS 8.4 [HIGH]</strong>
+                                <span style="font-size: 0.75rem; background: #4A0E12; color: #FFB8B8; padding: 2px 8px; border-radius: 4px; font-weight: bold;">CRITICAL EXPLOIT</span>
                             </div>
                             <p style="font-size: 0.85rem; color: var(--text-secondary); margin: 0 0 0.5rem;">
                                 Vulnerability: <code>android:debuggable="true"</code> enables JDWP debuggers to attach via USB and inspect memory variables.
                             </p>
-                            <pre style="background: #0f172a; color: #e2e8f0; padding: 0.75rem; border-radius: 6px; font-size: 0.8rem; overflow-x: auto;"><code>&lt;!-- Remediated AndroidManifest.xml --&gt;
+                            <pre style="background: #FFFFFF; color: #26262A; padding: 0.75rem; border-radius: 6px; font-size: 0.8rem; overflow-x: auto;"><code>&lt;!-- Remediated AndroidManifest.xml --&gt;
 &lt;application
     android:allowBackup="false"
     android:debuggable="false"
@@ -362,15 +316,15 @@
                         </div>
 
                         <!-- Remediation 2 -->
-                        <div style="background: #f8fafc; border: 1px solid var(--border-light); border-radius: 8px; padding: 1.25rem; margin-bottom: 1rem;">
+                        <div style="background: #111113; border: 1px solid var(--border-light); border-radius: 8px; padding: 1.25rem; margin-bottom: 1rem;">
                             <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.5rem;">
-                                <strong style="color: #0E2A47;">2. Cleartext HTTP Traffic (CWE-319 / MASVS-NETWORK) — CVSS 6.5 [MEDIUM]</strong>
-                                <span style="font-size: 0.75rem; background: #fef3c7; color: #d97706; padding: 2px 8px; border-radius: 4px; font-weight: bold;">MITM VECTOR</span>
+                                <strong style="color: #4E0B10;">2. Cleartext HTTP Traffic (CWE-319 / MASVS-NETWORK) — CVSS 6.5 [MEDIUM]</strong>
+                                <span style="font-size: 0.75rem; background: #332409; color: #E5A93B; padding: 2px 8px; border-radius: 4px; font-weight: bold;">MITM VECTOR</span>
                             </div>
                             <p style="font-size: 0.85rem; color: var(--text-secondary); margin: 0 0 0.5rem;">
                                 Vulnerability: Permitting plaintext HTTP transmissions exposes credentials to rogue Wi-Fi access points.
                             </p>
-                            <pre style="background: #0f172a; color: #e2e8f0; padding: 0.75rem; border-radius: 6px; font-size: 0.8rem; overflow-x: auto;"><code>&lt;!-- res/xml/network_security_config.xml --&gt;
+                            <pre style="background: #FFFFFF; color: #26262A; padding: 0.75rem; border-radius: 6px; font-size: 0.8rem; overflow-x: auto;"><code>&lt;!-- res/xml/network_security_config.xml --&gt;
 &lt;network-security-config&gt;
     &lt;base-config cleartextTrafficPermitted="false"&gt;
         &lt;trust-anchors&gt;
@@ -381,30 +335,30 @@
                         </div>
 
                         <!-- Remediation 3 -->
-                        <div style="background: #f8fafc; border: 1px solid var(--border-light); border-radius: 8px; padding: 1.25rem; margin-bottom: 1rem;">
+                        <div style="background: #111113; border: 1px solid var(--border-light); border-radius: 8px; padding: 1.25rem; margin-bottom: 1rem;">
                             <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.5rem;">
-                                <strong style="color: #0E2A47;">3. Exported Component Lacking Signature Permissions (CWE-926 / MASVS-PLATFORM) — CVSS 7.1 [HIGH]</strong>
-                                <span style="font-size: 0.75rem; background: #fee2e2; color: #b91c1c; padding: 2px 8px; border-radius: 4px; font-weight: bold;">UNAUTH ACCESS</span>
+                                <strong style="color: #4E0B10;">3. Exported Component Lacking Signature Permissions (CWE-926 / MASVS-PLATFORM) — CVSS 7.1 [HIGH]</strong>
+                                <span style="font-size: 0.75rem; background: #4A0E12; color: #FFB8B8; padding: 2px 8px; border-radius: 4px; font-weight: bold;">UNAUTH ACCESS</span>
                             </div>
                             <p style="font-size: 0.85rem; color: var(--text-secondary); margin: 0 0 0.5rem;">
                                 Vulnerability: Exported Activities or Services can be invoked by rogue apps to trigger unauthenticated actions.
                             </p>
-                            <pre style="background: #0f172a; color: #e2e8f0; padding: 0.75rem; border-radius: 6px; font-size: 0.8rem; overflow-x: auto;"><code>&lt;!-- Restrict exported components in AndroidManifest.xml --&gt;
+                            <pre style="background: #FFFFFF; color: #26262A; padding: 0.75rem; border-radius: 6px; font-size: 0.8rem; overflow-x: auto;"><code>&lt;!-- Restrict exported components in AndroidManifest.xml --&gt;
 &lt;activity
     android:name=".AccountTransferActivity"
     android:exported="false" /&gt;</code></pre>
                         </div>
 
                         <!-- Remediation 4 -->
-                        <div style="background: #f8fafc; border: 1px solid var(--border-light); border-radius: 8px; padding: 1.25rem;">
+                        <div style="background: #111113; border: 1px solid var(--border-light); border-radius: 8px; padding: 1.25rem;">
                             <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.5rem;">
-                                <strong style="color: #0E2A47;">4. Insecure Cryptography / Broken Ciphers (CWE-327 / MASVS-CRYPTO) — CVSS 7.5 [HIGH]</strong>
-                                <span style="font-size: 0.75rem; background: #fee2e2; color: #b91c1c; padding: 2px 8px; border-radius: 4px; font-weight: bold;">WEAK CIPHER</span>
+                                <strong style="color: #4E0B10;">4. Insecure Cryptography / Broken Ciphers (CWE-327 / MASVS-CRYPTO) — CVSS 7.5 [HIGH]</strong>
+                                <span style="font-size: 0.75rem; background: #4A0E12; color: #FFB8B8; padding: 2px 8px; border-radius: 4px; font-weight: bold;">WEAK CIPHER</span>
                             </div>
                             <p style="font-size: 0.85rem; color: var(--text-secondary); margin: 0 0 0.5rem;">
                                 Vulnerability: Using DES or AES/ECB allows deterministic ciphertext replay and ECB penguin attacks.
                             </p>
-                            <pre style="background: #0f172a; color: #e2e8f0; padding: 0.75rem; border-radius: 6px; font-size: 0.8rem; overflow-x: auto;"><code>// Modern AES-GCM Authenticated Encryption with Dynamic IV
+                            <pre style="background: #FFFFFF; color: #26262A; padding: 0.75rem; border-radius: 6px; font-size: 0.8rem; overflow-x: auto;"><code>// Modern AES-GCM Authenticated Encryption with Dynamic IV
 Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
 byte[] iv = new byte[12];
 new SecureRandom().nextBytes(iv);
@@ -419,7 +373,7 @@ cipher.init(Cipher.ENCRYPT_MODE, secretKey, spec);</code></pre>
                     <div class="docs-tab-content hidden" id="tab-metrics">
                         <div style="display: flex; justify-content: space-between; align-items: center; border-bottom: 2px solid var(--border-light); padding-bottom: 0.75rem; margin-bottom: 1.5rem;">
                             <h3 style="color: var(--text-primary); font-size: 1.5rem; margin: 0;">5. Accuracy, Controlled Corpora &amp; Baseline Benchmarks</h3>
-                            <span style="font-size: 0.75rem; padding: 3px 10px; background: #ecfdf5; color: #059669; border-radius: 12px; font-weight: bold;">AUDITED MASTER DATA</span>
+                            <span style="font-size: 0.75rem; padding: 3px 10px; background: #0D2E18; color: #4ADE80; border-radius: 12px; font-weight: bold;">AUDITED MASTER DATA</span>
                         </div>
                         <p style="color: var(--text-secondary); line-height: 1.7; margin-bottom: 1.25rem;">
                             All empirical metrics presented below are directly extracted from <code>results/master_experiment_data.csv</code> and adhere to standard scientific statistical evaluation criteria.
@@ -429,7 +383,7 @@ cipher.init(Cipher.ENCRYPT_MODE, secretKey, spec);</code></pre>
                         <h4 style="color: var(--text-primary); font-size: 1.15rem; margin-top: 1.5rem; margin-bottom: 0.5rem;">Table 1: Master Controlled Corpus Evaluation (160 Ground-Truth Targets)</h4>
                         <table style="width: 100%; border-collapse: collapse; margin-top: 0.5rem; font-size: 0.8rem;">
                             <thead>
-                                <tr style="background: #0E2A47; color: #ffffff;">
+                                <tr style="background: #4E0B10; color: #FFFFFF;">
                                     <th style="padding: 8px; text-align: left;">Corpus Suite</th>
                                     <th style="padding: 8px; text-align: left;">Organization / Citation</th>
                                     <th style="padding: 8px; text-align: center;">N</th>
@@ -444,7 +398,7 @@ cipher.init(Cipher.ENCRYPT_MODE, secretKey, spec);</code></pre>
                                 </tr>
                             </thead>
                             <tbody style="color: var(--text-secondary);">
-                                <tr style="border-bottom: 1px solid var(--border-light); background: #ffffff;">
+                                <tr style="border-bottom: 1px solid var(--border-light); background: #19191C;">
                                     <td style="padding: 6px 8px; font-weight: 600;">DroidBench v3.0</td>
                                     <td style="padding: 6px 8px;">TU Darmstadt [3]</td>
                                     <td style="padding: 6px 8px; text-align: center;">24</td>
@@ -455,9 +409,9 @@ cipher.init(Cipher.ENCRYPT_MODE, secretKey, spec);</code></pre>
                                     <td style="padding: 6px 8px; text-align: center;">1.0000</td>
                                     <td style="padding: 6px 8px; text-align: center;">0.9565</td>
                                     <td style="padding: 6px 8px; text-align: center;">0.9778</td>
-                                    <td style="padding: 6px 8px; text-align: center; color: #10b981; font-weight: bold;">PASS</td>
+                                    <td style="padding: 6px 8px; text-align: center; color: #4ADE80; font-weight: bold;">PASS</td>
                                 </tr>
-                                <tr style="border-bottom: 1px solid var(--border-light); background: #f8fafc;">
+                                <tr style="border-bottom: 1px solid var(--border-light); background: #111113;">
                                     <td style="padding: 6px 8px; font-weight: 600;">Ghera Benchmark</td>
                                     <td style="padding: 6px 8px;">Google Security [7]</td>
                                     <td style="padding: 6px 8px; text-align: center;">17</td>
@@ -468,9 +422,9 @@ cipher.init(Cipher.ENCRYPT_MODE, secretKey, spec);</code></pre>
                                     <td style="padding: 6px 8px; text-align: center;">1.0000</td>
                                     <td style="padding: 6px 8px; text-align: center;">1.0000</td>
                                     <td style="padding: 6px 8px; text-align: center;">1.0000</td>
-                                    <td style="padding: 6px 8px; text-align: center; color: #10b981; font-weight: bold;">PASS</td>
+                                    <td style="padding: 6px 8px; text-align: center; color: #4ADE80; font-weight: bold;">PASS</td>
                                 </tr>
-                                <tr style="border-bottom: 1px solid var(--border-light); background: #ffffff;">
+                                <tr style="border-bottom: 1px solid var(--border-light); background: #19191C;">
                                     <td style="padding: 6px 8px; font-weight: 600;">IccBench ICC Suite</td>
                                     <td style="padding: 6px 8px;">Univ. of Luxembourg [28]</td>
                                     <td style="padding: 6px 8px; text-align: center;">12</td>
@@ -481,9 +435,9 @@ cipher.init(Cipher.ENCRYPT_MODE, secretKey, spec);</code></pre>
                                     <td style="padding: 6px 8px; text-align: center;">1.0000</td>
                                     <td style="padding: 6px 8px; text-align: center;">1.0000</td>
                                     <td style="padding: 6px 8px; text-align: center;">1.0000</td>
-                                    <td style="padding: 6px 8px; text-align: center; color: #10b981; font-weight: bold;">PASS</td>
+                                    <td style="padding: 6px 8px; text-align: center; color: #4ADE80; font-weight: bold;">PASS</td>
                                 </tr>
-                                <tr style="border-bottom: 1px solid var(--border-light); background: #f8fafc;">
+                                <tr style="border-bottom: 1px solid var(--border-light); background: #111113;">
                                     <td style="padding: 6px 8px; font-weight: 600;">OWASP MASTG / MASVS</td>
                                     <td style="padding: 6px 8px;">OWASP Foundation [11]</td>
                                     <td style="padding: 6px 8px; text-align: center;">16</td>
@@ -494,9 +448,9 @@ cipher.init(Cipher.ENCRYPT_MODE, secretKey, spec);</code></pre>
                                     <td style="padding: 6px 8px; text-align: center;">1.0000</td>
                                     <td style="padding: 6px 8px; text-align: center;">1.0000</td>
                                     <td style="padding: 6px 8px; text-align: center;">1.0000</td>
-                                    <td style="padding: 6px 8px; text-align: center; color: #10b981; font-weight: bold;">PASS</td>
+                                    <td style="padding: 6px 8px; text-align: center; color: #4ADE80; font-weight: bold;">PASS</td>
                                 </tr>
-                                <tr style="border-bottom: 1px solid var(--border-light); background: #ffffff;">
+                                <tr style="border-bottom: 1px solid var(--border-light); background: #19191C;">
                                     <td style="padding: 6px 8px; font-weight: 600;">Vulnerable Ref Apps</td>
                                     <td style="padding: 6px 8px;">DIVA, AndroGoat, VulnBank</td>
                                     <td style="padding: 6px 8px; text-align: center;">18</td>
@@ -507,9 +461,9 @@ cipher.init(Cipher.ENCRYPT_MODE, secretKey, spec);</code></pre>
                                     <td style="padding: 6px 8px; text-align: center;">0.9412</td>
                                     <td style="padding: 6px 8px; text-align: center;">1.0000</td>
                                     <td style="padding: 6px 8px; text-align: center;">0.9697</td>
-                                    <td style="padding: 6px 8px; text-align: center; color: #10b981; font-weight: bold;">PASS</td>
+                                    <td style="padding: 6px 8px; text-align: center; color: #4ADE80; font-weight: bold;">PASS</td>
                                 </tr>
-                                <tr style="border-bottom: 1px solid var(--border-light); background: #f8fafc;">
+                                <tr style="border-bottom: 1px solid var(--border-light); background: #111113;">
                                     <td style="padding: 6px 8px; font-weight: 600;">Benign Golden Suite</td>
                                     <td style="padding: 6px 8px;">Clean Production Baselines</td>
                                     <td style="padding: 6px 8px; text-align: center;">7</td>
@@ -520,9 +474,9 @@ cipher.init(Cipher.ENCRYPT_MODE, secretKey, spec);</code></pre>
                                     <td style="padding: 6px 8px; text-align: center;">1.0000</td>
                                     <td style="padding: 6px 8px; text-align: center;">1.0000</td>
                                     <td style="padding: 6px 8px; text-align: center;">1.0000</td>
-                                    <td style="padding: 6px 8px; text-align: center; color: #10b981; font-weight: bold;">PASS</td>
+                                    <td style="padding: 6px 8px; text-align: center; color: #4ADE80; font-weight: bold;">PASS</td>
                                 </tr>
-                                <tr style="border-bottom: 1px solid var(--border-light); background: #ffffff;">
+                                <tr style="border-bottom: 1px solid var(--border-light); background: #19191C;">
                                     <td style="padding: 6px 8px; font-weight: 600;">Other Suites (9 Corpora)</td>
                                     <td style="padding: 6px 8px;">OWApp, Crackmes, SAMATE, etc.</td>
                                     <td style="padding: 6px 8px; text-align: center;">66</td>
@@ -533,9 +487,9 @@ cipher.init(Cipher.ENCRYPT_MODE, secretKey, spec);</code></pre>
                                     <td style="padding: 6px 8px; text-align: center;">0.9655</td>
                                     <td style="padding: 6px 8px; text-align: center;">0.9825</td>
                                     <td style="padding: 6px 8px; text-align: center;">0.9739</td>
-                                    <td style="padding: 6px 8px; text-align: center; color: #10b981; font-weight: bold;">PASS</td>
+                                    <td style="padding: 6px 8px; text-align: center; color: #4ADE80; font-weight: bold;">PASS</td>
                                 </tr>
-                                <tr style="background: #eef2f6; font-weight: bold; color: #0E2A47; border-top: 2px solid #0E2A47;">
+                                <tr style="background: #26262A; font-weight: bold; color: #4E0B10; border-top: 2px solid #4E0B10;">
                                     <td style="padding: 8px;">Overall Controlled Total</td>
                                     <td style="padding: 8px;">Consolidated Benchmark Suite</td>
                                     <td style="padding: 8px; text-align: center;">160</td>
@@ -546,14 +500,14 @@ cipher.init(Cipher.ENCRYPT_MODE, secretKey, spec);</code></pre>
                                     <td style="padding: 8px; text-align: center;">0.9783</td>
                                     <td style="padding: 8px; text-align: center;">0.9854</td>
                                     <td style="padding: 8px; text-align: center;">0.9818</td>
-                                    <td style="padding: 8px; text-align: center; color: #10b981;">PASS</td>
+                                    <td style="padding: 8px; text-align: center; color: #4ADE80;">PASS</td>
                                 </tr>
                             </tbody>
                         </table>
                         <p style="font-size: 0.78rem; color: var(--text-muted); margin-top: 0.5rem; font-style: italic;">
                             *Wilson score 95% confidence intervals: Precision [0.938–0.993], Recall [0.948–0.996], F1 [0.952–0.994]. Satisfies N = TP + FP + FN + TN (160 = 135 + 3 + 2 + 20).
                         </p>
-                        <p style="font-size: 0.8rem; background: #fffbeb; border-left: 3px solid #f59e0b; padding: 8px 12px; margin-top: 0.5rem; color: #92400e;">
+                        <p style="font-size: 0.8rem; background: #FFFFFFbeb; border-left: 3px solid #E5A93B; padding: 8px 12px; margin-top: 0.5rem; color: #F7D488;">
                             <strong>OWASP Coverage Scope Clarification:</strong> We explicitly clarify that the 100% category recall applies strictly to the 32 representative benchmark test cases within our evaluated controlled suites; it does not represent an absolute or universal guarantee of detecting every conceivable vulnerability or edge-case variant across arbitrary third-party applications.
                         </p>
 
@@ -561,7 +515,7 @@ cipher.init(Cipher.ENCRYPT_MODE, secretKey, spec);</code></pre>
                         <h4 style="color: var(--text-primary); font-size: 1.15rem; margin-top: 2rem; margin-bottom: 0.5rem;">Table 2: Direct Head-to-Head Comparison with 12 Globally Recognized Tools (64 Canonical Targets)</h4>
                         <table style="width: 100%; border-collapse: collapse; margin-top: 0.5rem; font-size: 0.78rem;">
                             <thead>
-                                <tr style="background: #0E2A47; color: #ffffff;">
+                                <tr style="background: #4E0B10; color: #FFFFFF;">
                                     <th style="padding: 8px; text-align: left;">Tool Name</th>
                                     <th style="padding: 8px; text-align: left;">Origin / Organization</th>
                                     <th style="padding: 8px; text-align: left;">Execution Mode</th>
@@ -575,7 +529,7 @@ cipher.init(Cipher.ENCRYPT_MODE, secretKey, spec);</code></pre>
                                 </tr>
                             </thead>
                             <tbody style="color: var(--text-secondary);">
-                                <tr style="border-bottom: 1px solid var(--border-light); background: #ffffff;">
+                                <tr style="border-bottom: 1px solid var(--border-light); background: #19191C;">
                                     <td style="padding: 6px 8px; font-weight: 600;">FlowDroid</td>
                                     <td style="padding: 6px 8px;">TU Darmstadt [3]</td>
                                     <td style="padding: 6px 8px;">Literature [3],[19]</td>
@@ -587,7 +541,7 @@ cipher.init(Cipher.ENCRYPT_MODE, secretKey, spec);</code></pre>
                                     <td style="padding: 6px 8px; text-align: center;">342.5s</td>
                                     <td style="padding: 6px 8px; text-align: right;">Local / Host-Confined</td>
                                 </tr>
-                                <tr style="border-bottom: 1px solid var(--border-light); background: #f8fafc;">
+                                <tr style="border-bottom: 1px solid var(--border-light); background: #111113;">
                                     <td style="padding: 6px 8px; font-weight: 600;">MobSF v4.4.0</td>
                                     <td style="padding: 6px 8px;">OWASP Foundation [4]</td>
                                     <td style="padding: 6px 8px;">Locally Run (Docker)</td>
@@ -599,7 +553,7 @@ cipher.init(Cipher.ENCRYPT_MODE, secretKey, spec);</code></pre>
                                     <td style="padding: 6px 8px; text-align: center;">148.2s</td>
                                     <td style="padding: 6px 8px; text-align: right;">Docker Host Bound</td>
                                 </tr>
-                                <tr style="border-bottom: 1px solid var(--border-light); background: #ffffff;">
+                                <tr style="border-bottom: 1px solid var(--border-light); background: #19191C;">
                                     <td style="padding: 6px 8px; font-weight: 600;">QARK</td>
                                     <td style="padding: 6px 8px;">LinkedIn / Google [5]</td>
                                     <td style="padding: 6px 8px;">Locally Run (CLI)</td>
@@ -611,7 +565,7 @@ cipher.init(Cipher.ENCRYPT_MODE, secretKey, spec);</code></pre>
                                     <td style="padding: 6px 8px; text-align: center;">112.4s</td>
                                     <td style="padding: 6px 8px; text-align: right;">Local / Host-Confined</td>
                                 </tr>
-                                <tr style="border-bottom: 1px solid var(--border-light); background: #f8fafc;">
+                                <tr style="border-bottom: 1px solid var(--border-light); background: #111113;">
                                     <td style="padding: 6px 8px; font-weight: 600;">Amandroid</td>
                                     <td style="padding: 6px 8px;">Kansas State Univ [30]</td>
                                     <td style="padding: 6px 8px;">Literature [30]</td>
@@ -623,7 +577,7 @@ cipher.init(Cipher.ENCRYPT_MODE, secretKey, spec);</code></pre>
                                     <td style="padding: 6px 8px; text-align: center;">285.0s</td>
                                     <td style="padding: 6px 8px; text-align: right;">Local / Host-Confined</td>
                                 </tr>
-                                <tr style="border-bottom: 1px solid var(--border-light); background: #ffffff;">
+                                <tr style="border-bottom: 1px solid var(--border-light); background: #19191C;">
                                     <td style="padding: 6px 8px; font-weight: 600;">IccTA</td>
                                     <td style="padding: 6px 8px;">Univ of Luxembourg [28]</td>
                                     <td style="padding: 6px 8px;">Literature [28]</td>
@@ -635,7 +589,7 @@ cipher.init(Cipher.ENCRYPT_MODE, secretKey, spec);</code></pre>
                                     <td style="padding: 6px 8px; text-align: center;">395.2s</td>
                                     <td style="padding: 6px 8px; text-align: right;">Local / Host-Confined</td>
                                 </tr>
-                                <tr style="border-bottom: 1px solid var(--border-light); background: #f8fafc;">
+                                <tr style="border-bottom: 1px solid var(--border-light); background: #111113;">
                                     <td style="padding: 6px 8px; font-weight: 600;">TaintDroid</td>
                                     <td style="padding: 6px 8px;">Penn State / Intel [26]</td>
                                     <td style="padding: 6px 8px;">Literature [26]</td>
@@ -647,7 +601,7 @@ cipher.init(Cipher.ENCRYPT_MODE, secretKey, spec);</code></pre>
                                     <td style="padding: 6px 8px; text-align: center;">195.4s</td>
                                     <td style="padding: 6px 8px; text-align: right;">Localhost (Custom OS)</td>
                                 </tr>
-                                <tr style="border-bottom: 1px solid var(--border-light); background: #ffffff;">
+                                <tr style="border-bottom: 1px solid var(--border-light); background: #19191C;">
                                     <td style="padding: 6px 8px; font-weight: 600;">Semgrep Mobile</td>
                                     <td style="padding: 6px 8px;">Semgrep Inc.</td>
                                     <td style="padding: 6px 8px;">Locally Run (CLI)</td>
@@ -659,24 +613,24 @@ cipher.init(Cipher.ENCRYPT_MODE, secretKey, spec);</code></pre>
                                     <td style="padding: 6px 8px; text-align: center;">42.1s</td>
                                     <td style="padding: 6px 8px; text-align: right;">Local / Host-Confined</td>
                                 </tr>
-                                <tr style="background: rgba(16, 185, 129, 0.08); font-weight: bold; color: #0E2A47; border-top: 2px solid #10b981;">
+                                <tr style="background: rgba(16, 185, 129, 0.08); font-weight: bold; color: #4E0B10; border-top: 2px solid #4ADE80;">
                                     <td style="padding: 8px;">MSA v2.0 (Ours)</td>
                                     <td style="padding: 8px;">C.V. Raman Global Univ</td>
                                     <td style="padding: 8px;">Locally Run (Auto)</td>
                                     <td style="padding: 8px;">AST Taint + RAG + LLM</td>
-                                    <td style="padding: 8px; text-align: center; color: #10b981;">0.938</td>
-                                    <td style="padding: 8px; text-align: center; color: #10b981;">0.938</td>
-                                    <td style="padding: 8px; text-align: center; color: #10b981;">0.938</td>
-                                    <td style="padding: 8px; text-align: center; color: #10b981;">89.2%</td>
-                                    <td style="padding: 8px; text-align: center; color: #10b981;">47.3s</td>
-                                    <td style="padding: 8px; text-align: right; color: #10b981;">Local / Host-Confined</td>
+                                    <td style="padding: 8px; text-align: center; color: #4ADE80;">0.938</td>
+                                    <td style="padding: 8px; text-align: center; color: #4ADE80;">0.938</td>
+                                    <td style="padding: 8px; text-align: center; color: #4ADE80;">0.938</td>
+                                    <td style="padding: 8px; text-align: center; color: #4ADE80;">89.2%</td>
+                                    <td style="padding: 8px; text-align: center; color: #4ADE80;">47.3s</td>
+                                    <td style="padding: 8px; text-align: right; color: #4ADE80;">Local / Host-Confined</td>
                                 </tr>
                             </tbody>
                         </table>
 
                         <!-- Section 5.3: Statistical Significance -->
-                        <div style="background: #f8fafc; border: 1px solid var(--border-light); border-radius: 8px; padding: 1.25rem; margin-top: 1.5rem;">
-                            <h4 style="margin: 0 0 0.5rem; color: #0E2A47; font-size: 1rem;">Statistical Significance &amp; McNemar Paired Contingency Tables</h4>
+                        <div style="background: #111113; border: 1px solid var(--border-light); border-radius: 8px; padding: 1.25rem; margin-top: 1.5rem;">
+                            <h4 style="margin: 0 0 0.5rem; color: #4E0B10; font-size: 1rem;">Statistical Significance &amp; McNemar Paired Contingency Tables</h4>
                             <p style="margin: 0; color: var(--text-secondary); font-size: 0.85rem; line-height: 1.6;">
                                 To confirm that measured improvements are statistically significant, McNemar's test with Edwards' continuity correction was performed across the 64 canonical comparative targets:
                             </p>
@@ -701,7 +655,7 @@ cipher.init(Cipher.ENCRYPT_MODE, secretKey, spec);</code></pre>
                     <div class="docs-tab-content hidden" id="tab-stats">
                         <div style="display: flex; justify-content: space-between; align-items: center; border-bottom: 2px solid var(--border-light); padding-bottom: 0.75rem; margin-bottom: 1.5rem;">
                             <h3 style="color: var(--text-primary); font-size: 1.5rem; margin: 0;">6. Repository Codebase &amp; Engineering Statistics</h3>
-                            <span style="font-size: 0.75rem; padding: 3px 10px; background: #f3e8ff; color: #7e22ce; border-radius: 12px; font-weight: bold;">VERIFIED CODEBASE</span>
+                            <span style="font-size: 0.75rem; padding: 3px 10px; background: #3D0D11; color: #FF7066; border-radius: 12px; font-weight: bold;">VERIFIED CODEBASE</span>
                         </div>
                         <p style="color: var(--text-secondary); line-height: 1.7; margin-bottom: 1rem;">
                             Comprehensive physical repository analysis across the MSA v2.0 production implementation:
@@ -709,7 +663,7 @@ cipher.init(Cipher.ENCRYPT_MODE, secretKey, spec);</code></pre>
                         
                         <table style="width: 100%; border-collapse: collapse; margin-top: 0.5rem; font-size: 0.85rem;">
                             <thead>
-                                <tr style="background: #0E2A47; color: #ffffff;">
+                                <tr style="background: #4E0B10; color: #FFFFFF;">
                                     <th style="padding: 10px; text-align: left;">Component / Language</th>
                                     <th style="padding: 10px; text-align: center;">Module Role</th>
                                     <th style="padding: 10px; text-align: center;">File Count</th>
@@ -717,37 +671,37 @@ cipher.init(Cipher.ENCRYPT_MODE, secretKey, spec);</code></pre>
                                 </tr>
                             </thead>
                             <tbody style="color: var(--text-secondary);">
-                                <tr style="border-bottom: 1px solid var(--border-light); background: #ffffff;">
+                                <tr style="border-bottom: 1px solid var(--border-light); background: #19191C;">
                                     <td style="padding: 10px; font-weight: 600;">Python (Engine &amp; Modules)</td>
                                     <td style="padding: 10px; text-align: center;">10-Phase Pipeline, RAG, Ollama</td>
                                     <td style="padding: 10px; text-align: center; font-weight: bold;">37</td>
                                     <td style="padding: 10px; text-align: right;">9,407</td>
                                 </tr>
-                                <tr style="border-bottom: 1px solid var(--border-light); background: #f8fafc;">
+                                <tr style="border-bottom: 1px solid var(--border-light); background: #111113;">
                                     <td style="padding: 10px; font-weight: 600;">CSS3 (Cyber HUD Styles)</td>
                                     <td style="padding: 10px; text-align: center;">Responsive Design &amp; Animations</td>
                                     <td style="padding: 10px; text-align: center; font-weight: bold;">1</td>
                                     <td style="padding: 10px; text-align: right;">2,843</td>
                                 </tr>
-                                <tr style="border-bottom: 1px solid var(--border-light); background: #ffffff;">
+                                <tr style="border-bottom: 1px solid var(--border-light); background: #19191C;">
                                     <td style="padding: 10px; font-weight: 600;">JavaScript (Vanilla ES6+)</td>
                                     <td style="padding: 10px; text-align: center;">WebSocket, Polling, DOM Engine</td>
                                     <td style="padding: 10px; text-align: center; font-weight: bold;">3</td>
                                     <td style="padding: 10px; text-align: right;">1,145</td>
                                 </tr>
-                                <tr style="border-bottom: 1px solid var(--border-light); background: #f8fafc;">
+                                <tr style="border-bottom: 1px solid var(--border-light); background: #111113;">
                                     <td style="padding: 10px; font-weight: 600;">HTML5 (Views &amp; Templates)</td>
                                     <td style="padding: 10px; text-align: center;">Interface &amp; Jinja2 Templates</td>
                                     <td style="padding: 10px; text-align: center; font-weight: bold;">3</td>
                                     <td style="padding: 10px; text-align: right;">925</td>
                                 </tr>
-                                <tr style="border-bottom: 1px solid var(--border-light); background: #ffffff;">
+                                <tr style="border-bottom: 1px solid var(--border-light); background: #19191C;">
                                     <td style="padding: 10px; font-weight: 600;">Automation Scripts</td>
                                     <td style="padding: 10px; text-align: center;">Batch &amp; Shell Runners</td>
                                     <td style="padding: 10px; text-align: center; font-weight: bold;">8</td>
                                     <td style="padding: 10px; text-align: right;">578</td>
                                 </tr>
-                                <tr style="background: #eef2f6; font-weight: bold; color: #0E2A47; border-top: 2px solid #0E2A47;">
+                                <tr style="background: #26262A; font-weight: bold; color: #4E0B10; border-top: 2px solid #4E0B10;">
                                     <td style="padding: 10px;">Total Core System</td>
                                     <td style="padding: 10px; text-align: center;">100% Host-Confined Stack</td>
                                     <td style="padding: 10px; text-align: center;">52 files</td>
@@ -782,26 +736,15 @@ cipher.init(Cipher.ENCRYPT_MODE, secretKey, spec);</code></pre>
         </div>
     </footer>
 
-    <!-- Floating Help Button -->
-    <button id="floating-info-btn" class="floating-info-btn" aria-label="System Information" style="position: fixed; bottom: 20px; right: 20px; display: flex; align-items: center; gap: 0.5rem; background: var(--accent); color: #fff; border: none; padding: 0.75rem 1.25rem; border-radius: 30px; cursor: pointer; box-shadow: 0 4px 15px rgba(232, 80, 47, 0.4); font-weight: bold; transition: all 0.2s ease; z-index: 1000;">
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="margin-top:2px;">
-            <circle cx="12" cy="12" r="10"/>
-            <path d="M12 16v-4"/>
-            <path d="M12 8h.01"/>
-        </svg>
-        <span>Platform Info</span>
-    </button>
-
-    <!-- Platform Information Modal -->
-    <div id="info-modal" class="modal-overlay hidden">
-        <div class="modal-card spec-modal-expanded">
+    <!-- Embedded Platform Specifications Reference -->
+    <div id="info-modal" class="bg-surface-elevated border border-border rounded p-gutter-xl mt-gutter-lg">
+        <div class="spec-modal-expanded">
             <div class="spec-modal-header">
                 <div class="spec-header-left">
                     <span class="spec-header-badge">TECHNICAL BENCHMARK SPECIFICATION · MSA v2.0</span>
                     <h3 class="spec-modal-title">🛡️ Mobile Security Agent (MSA v2.0) Architecture &amp; Specifications</h3>
                     <p class="spec-modal-subtitle">Autonomous Mobile Security Pentesting · Dual-Stream Hybrid RAG · Localhost AI Reasoning · Frida 16.x DBI</p>
                 </div>
-                <button class="modal-close" id="modal-close-btn" aria-label="Close Modal">&times;</button>
             </div>
             
             <div class="spec-modal-body">
@@ -1058,8 +1001,23 @@ cipher.init(Cipher.ENCRYPT_MODE, secretKey, spec);</code></pre>
 
             </div>
         </div>
-    </div>
+      </div>
+  </div>
 
-    <script src="/static/app.js?v=9.0"></script>
+  <script src="/static/static-shell.js?v=10.0"></script>
+  <script>
+    mountStitchDocShell('docs').then(() => {
+      const tabs = document.querySelectorAll('.docs-tab');
+      tabs.forEach(tab => {
+        tab.addEventListener('click', () => {
+          tabs.forEach(t => t.classList.remove('active'));
+          tab.classList.add('active');
+          document.querySelectorAll('.docs-tab-content').forEach(c => c.classList.add('hidden'));
+          const target = document.getElementById('tab-' + tab.dataset.tab);
+          if (target) target.classList.remove('hidden');
+        });
+      });
+    });
+  </script>
 </body>
 </html>

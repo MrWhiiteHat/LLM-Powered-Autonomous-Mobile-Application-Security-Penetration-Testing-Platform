@@ -129,13 +129,129 @@ _ALL_HOOKS = [
     ("log_secret", _HOOK_LOG_SECRETS),
 ]
 
+_BRIDGE_BUNDLE_PATH = Path(__file__).resolve().parent.parent / "tools" / "frida_bridge" / "frida_java_bridge_bundle.js"
+_BRIDGE_BUNDLE_CACHE = None
+
+
+def _get_java_bridge_shim() -> str:
+    """Return bundled frida-java-bridge JS for Frida 17+ where global Java was removed."""
+    global _BRIDGE_BUNDLE_CACHE
+    if _BRIDGE_BUNDLE_CACHE is not None:
+        return _BRIDGE_BUNDLE_CACHE
+    try:
+        if _BRIDGE_BUNDLE_PATH.exists():
+            _BRIDGE_BUNDLE_CACHE = _BRIDGE_BUNDLE_PATH.read_text(encoding="utf-8")
+            return _BRIDGE_BUNDLE_CACHE
+    except Exception as e:
+        logger.debug(f"Could not load frida-java-bridge bundle: {e}")
+    _BRIDGE_BUNDLE_CACHE = ""
+    return _BRIDGE_BUNDLE_CACHE
+
+
+def build_combined_frida_script(hooks=None) -> str:
+    """Build an executable Frida JS agent script with Frida 17+ Java bridge compatibility."""
+    selected = list(hooks) if hooks is not None else list(_ALL_HOOKS)
+    shim = _get_java_bridge_shim()
+    parts = []
+    if shim:
+        parts.append("if (typeof Java === 'undefined') {\n" + shim + "\n}\n")
+    parts.append("Java.perform(function() {\n")
+    for hook_name, hook_js in selected:
+        parts.append(f"  // --- {hook_name} ---\n")
+        parts.append(
+            f"  try {{\n{hook_js}\n  }} catch(e) {{ send({{type: 'hook_error', data: {{hook: '{hook_name}', error: e.toString()}}}}); }}\n"
+        )
+    parts.append("});\n")
+    return "".join(parts)
+
+
+def ensure_frida_server(adb_path: str, serial: Optional[str] = None) -> bool:
+    """Ensure rooted ADB, permissive SELinux, frida-server binary, and running daemon."""
+    if not adb_path:
+        return False
+    base = [adb_path, "-s", serial] if serial else [adb_path]
+    try:
+        root_res = subprocess.run(
+            base + ["root"], capture_output=True, text=True, timeout=10,
+            encoding="utf-8", errors="replace"
+        )
+        # adb root restarts adbd on freshly booted emulators; wait before issuing shell cmds
+        if "restarting adbd" in (root_res.stdout + root_res.stderr).lower():
+            time.sleep(1.5)
+        subprocess.run(base + ["wait-for-device"], capture_output=True, timeout=15)
+        subprocess.run(
+            base + ["shell", "setenforce", "0"], capture_output=True, text=True, timeout=8,
+            encoding="utf-8", errors="replace"
+        )
+
+        # Ensure frida-server binary is installed and executable
+        chk = subprocess.run(
+            base + ["shell", "test -x /data/local/tmp/frida-server && echo OK"],
+            capture_output=True, text=True, timeout=8, encoding="utf-8", errors="replace"
+        )
+        if "OK" not in chk.stdout:
+            try:
+                from config import BASE_DIR
+                abi_res = subprocess.run(
+                    base + ["shell", "getprop", "ro.product.cpu.abi"],
+                    capture_output=True, text=True, timeout=6, encoding="utf-8", errors="replace"
+                )
+                abi = abi_res.stdout.strip().lower()
+                names = []
+                if "x86_64" in abi:
+                    names.extend(["frida-server-x86_64", "frida-server-x86"])
+                elif "arm64" in abi:
+                    names.extend(["frida-server-arm64", "frida-server"])
+                elif "armeabi" in abi:
+                    names.extend(["frida-server-arm", "frida-server"])
+                else:
+                    names.extend(["frida-server-x86", "frida-server"])
+                candidates = []
+                mod_dir = Path(__file__).resolve().parent
+                for nm in names:
+                    candidates.extend([BASE_DIR / nm, mod_dir / nm, BASE_DIR / "tools" / nm])
+                for cand in candidates:
+                    if cand.exists():
+                        logger.info(f"Auto-pushing {cand.name} to /data/local/tmp/frida-server on device...")
+                        subprocess.run(base + ["push", str(cand), "/data/local/tmp/frida-server"], capture_output=True, timeout=60)
+                        subprocess.run(base + ["shell", "chmod", "755", "/data/local/tmp/frida-server"], capture_output=True, timeout=10)
+                        break
+            except Exception as push_err:
+                logger.debug(f"Could not auto-push frida-server: {push_err}")
+
+        # Verify actual running frida-server process (ignoring helper processes)
+        pid_res = subprocess.run(
+            base + ["shell", "pidof", "frida-server"],
+            capture_output=True, text=True, timeout=6, encoding="utf-8", errors="replace"
+        )
+        if not pid_res.stdout.strip():
+            logger.info("Starting frida-server on device...")
+            subprocess.Popen(
+                base + ["shell", "nohup /data/local/tmp/frida-server -D >/dev/null 2>&1 &"],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL
+            )
+            for _ in range(6):
+                time.sleep(0.8)
+                pid_chk = subprocess.run(
+                    base + ["shell", "pidof", "frida-server"],
+                    capture_output=True, text=True, timeout=5, encoding="utf-8", errors="replace"
+                )
+                if pid_chk.stdout.strip():
+                    return True
+            return False
+        return True
+    except Exception as e:
+        logger.debug(f"ensure_frida_server notice: {e}")
+        return False
+
 
 class FridaInstrumenter:
     """Deploy, attach, hook, and collect runtime security findings via Frida."""
 
-    def __init__(self, apk_path: Path, package_name: str):
+    def __init__(self, apk_path: Path, package_name: str, on_event=None):
         self.apk_path = apk_path
         self.package_name = package_name
+        self.on_event = on_event
         # Never uninstall an app which was already present on the test device.
         # This is especially important when an install attempt fails: the old
         # implementation always called ``adb uninstall`` from ``finally``.
@@ -287,39 +403,20 @@ class FridaInstrumenter:
 
     def _ensure_device_ready(self, adb_path: str):
         """Ensure device has root access, permissive SELinux, and running frida-server."""
+        serial = None
         try:
-            subprocess.run([adb_path, "root"], capture_output=True, text=True, timeout=10, encoding="utf-8", errors="replace")
-            subprocess.run([adb_path, "shell", "setenforce", "0"], capture_output=True, text=True, timeout=10, encoding="utf-8", errors="replace")
-
-            # Check if frida-server exists on device; push local candidate if missing
-            check_bin = subprocess.run([adb_path, "shell", "ls /data/local/tmp/frida-server"], capture_output=True, text=True, timeout=10, encoding="utf-8", errors="replace")
-            if "No such file" in check_bin.stdout or "No such file" in check_bin.stderr or check_bin.returncode != 0:
-                try:
-                    from config import BASE_DIR
-                    candidates = [
-                        BASE_DIR / "frida-server-x86",
-                        Path(__file__).resolve().parent / "frida-server-x86",
-                        BASE_DIR / "tools" / "frida-server-x86",
-                    ]
-                    for cand in candidates:
-                        if cand.exists():
-                            logger.info(f"Auto-pushing {cand.name} to /data/local/tmp/frida-server on device...")
-                            subprocess.run([adb_path, "push", str(cand), "/data/local/tmp/frida-server"], capture_output=True, timeout=60)
-                            subprocess.run([adb_path, "shell", "chmod", "755", "/data/local/tmp/frida-server"], capture_output=True, timeout=10)
-                            break
-                except Exception as push_err:
-                    logger.debug(f"Could not auto-push frida-server: {push_err}")
-
-            ps_res = subprocess.run([adb_path, "shell", "ps -A | grep frida-server"], capture_output=True, text=True, timeout=10, encoding="utf-8", errors="replace")
-            if "frida-server" not in ps_res.stdout:
-                logger.info("Starting frida-server on device...")
-                subprocess.Popen(
-                    [adb_path, "shell", "/data/local/tmp/frida-server -D"],
-                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
-                )
-                time.sleep(2)
-        except Exception as e:
-            logger.debug(f"Device preparation notice: {e}")
+            dev_res = subprocess.run(
+                [adb_path, "devices"], capture_output=True, text=True, timeout=6,
+                encoding="utf-8", errors="replace"
+            )
+            for ln in dev_res.stdout.splitlines()[1:]:
+                parts = ln.strip().split()
+                if len(parts) >= 2 and parts[1] == "device":
+                    serial = parts[0]
+                    break
+        except Exception:
+            pass
+        ensure_frida_server(adb_path, serial=serial)
 
     def _get_apk_min_sdk(self) -> Optional[int]:
         """Read minSdkVersion without attempting to install the APK."""
@@ -666,8 +763,21 @@ class FridaInstrumenter:
                     logger.info(f"Successfully attached to {target_proc_name}")
                     break
                 except (frida.ProcessNotFoundError, Exception) as attach_err:
-                    if not isinstance(attach_err, frida.ProcessNotFoundError):
-                        logger.debug(f"Direct attach attempt error: {attach_err}")
+                    err_lower = str(attach_err).lower()
+                    server_lost = (
+                        isinstance(attach_err, (frida.ServerNotRunningError, frida.TransportError))
+                        or any(k in err_lower for k in ("frida-server", "closed", "gadget", "unable to connect", "transport"))
+                    )
+                    if server_lost:
+                        logger.warning(f"Frida server unreachable during attach ({attach_err}); restarting frida-server...")
+                        adb_path = self._get_adb_path()
+                        self._ensure_device_ready(adb_path)
+                        new_dev = self._get_device()
+                        if new_dev is not None:
+                            device = new_dev
+                    elif not isinstance(attach_err, frida.ProcessNotFoundError):
+                        logger.warning(f"Direct attach attempt warning: {attach_err}")
+
                     # Fallback: check if the frontmost app is a known alias or redirection
                     try:
                         frontmost = device.get_frontmost_application()
@@ -690,6 +800,10 @@ class FridaInstrumenter:
                         logger.debug(f"Failed frontmost application query: {e}")
 
                     if attempt == max_retries:
+                        # Ensure frida-server is alive before final spawn attempt
+                        adb_path = self._get_adb_path()
+                        self._ensure_device_ready(adb_path)
+                        device = self._get_device() or device
                         # Fallback: spawn the app via Frida if all normal attaches failed
                         logger.info(f"Process still not running — spawning {target_proc_name} via Frida...")
                         try:
@@ -700,19 +814,18 @@ class FridaInstrumenter:
                             time.sleep(5)
                         except Exception as spawn_err:
                             logger.error(f"Frida spawn failed: {spawn_err}")
+                            s_err = str(spawn_err).lower()
+                            if any(k in s_err for k in ("frida-server", "gadget", "closed", "unable to connect")):
+                                raise frida.ServerNotRunningError(f"frida-server error: {spawn_err}")
                             raise frida.ProcessNotFoundError(f"Spawn failed: {spawn_err}")
                     else:
-                        logger.info(f"App process not found yet. Sleeping 4s before retry...")
-                        time.sleep(4)
+                        logger.info(f"App process not ready yet ({attach_err}). Sleeping 3s before retry...")
+                        time.sleep(3)
                         
             self.hooks_log.append(f"Attached to {target_proc_name}")
 
-            # Build a combined script from all hook fragments
-            combined_js = "Java.perform(function() {\n"
-            for hook_name, hook_js in _ALL_HOOKS:
-                combined_js += f"  // --- {hook_name} ---\n"
-                combined_js += f"  try {{\n{hook_js}\n  }} catch(e) {{ send({{type: 'hook_error', data: {{hook: '{hook_name}', error: e.toString()}}}}); }}\n"
-            combined_js += "});\n"
+            # Build a combined script from all hook fragments (includes Frida 17+ Java bridge shim)
+            combined_js = build_combined_frida_script(_ALL_HOOKS)
 
             # Message collector — runs in a background thread
             messages_lock = threading.Lock()
@@ -723,6 +836,11 @@ class FridaInstrumenter:
                     payload = message["payload"]
                     with messages_lock:
                         collected_messages.append(payload)
+                    if callable(self.on_event):
+                        try:
+                            self.on_event(payload)
+                        except Exception:
+                            pass
                 elif message["type"] == "error":
                     logger.debug(f"Frida script error: {message.get('description', '')}")
 

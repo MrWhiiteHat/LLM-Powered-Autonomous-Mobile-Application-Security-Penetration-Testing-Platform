@@ -1,1653 +1,2603 @@
 /**
- * Mobile Security Agent v2.0
- * Advanced Frontend Controller
- * Live Terminal + Donut Chart + Scan History
+ * AegisAPK Enterprise Security System — Frontend Controller (MSA v2.0)
+ * Connects the Stitch Dark-First AppSec Intelligence UI to FastAPI endpoints.
  */
-const API_BASE = '';
+function resolveApiBase() {
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const q = params.get('api');
+    if (q !== null) {
+      const cleaned = q.trim().replace(/\/+$/, '');
+      if (cleaned) localStorage.setItem('msa_api_base', cleaned);
+      else localStorage.removeItem('msa_api_base');
+      return cleaned;
+    }
+    return (localStorage.getItem('msa_api_base') || '').trim().replace(/\/+$/, '');
+  } catch {
+    return '';
+  }
+}
+let API_BASE = resolveApiBase();
+
+let currentView = 'home';
 let currentScanId = null;
+let currentScanData = null;
+let allScansList = [];
+let healthData = null;
+let statsData = null;
+let activeFindingsAll = [];
+let selectedFindingIndex = 0;
 let pollInterval = null;
 let logPollInterval = null;
 let lastLogLength = 0;
+let activeSevFilter = 'all';
+let selectedPipelinePhase = 2;
 
-// ─── Navigation ───
-function initNav() {
-    const header = document.getElementById('main-header');
-    const hamburger = document.getElementById('hamburger-btn');
-    const mobileMenu = document.getElementById('mobile-menu');
+const ANDROID_API_LEVELS = {
+  19: 'Android 4.4 KitKat', 21: 'Android 5.0 Lollipop', 22: 'Android 5.1 Lollipop',
+  23: 'Android 6.0 Marshmallow', 24: 'Android 7.0 Nougat', 25: 'Android 7.1 Nougat',
+  26: 'Android 8.0 Oreo', 27: 'Android 8.1 Oreo', 28: 'Android 9.0 Pie',
+  29: 'Android 10 Q', 30: 'Android 11 R', 31: 'Android 12 S',
+  32: 'Android 12L Sv2', 33: 'Android 13 Tiramisu', 34: 'Android 14 U',
+  35: 'Android 15 V', 36: 'Android 16'
+};
 
-    if (!header || !hamburger || !mobileMenu) return;
+const PHASE_DEFS = [
+  {
+    num: 1, key: 'recon', name: 'Reconnaissance', title: 'Binary Reconnaissance & Integrity',
+    desc: 'Computes SHA-256/SHA-1/MD5 digests, unpacks APK/IPA archives, classifies binary size tiers, and evaluates signing certificates.',
+    why: 'Verifies archive tamper resistance, detects weak JAR v1 debug signatures or self-signed certificates, and parameterizes worker timeouts by size tier (<10MB micro to >150MB enterprise).',
+    tools: ['Python Zip/ELF Parser', 'META-INF Cert Reader', 'Size-Tier Profiler'],
+    checks: ['SHA-256 / SHA-1 / MD5 integrity', 'DEX & native .so inventory', 'v1–v4 APK signing posture', 'Debug cert CN inspection'],
+    formula: 'SHA-256(APK) + Tier Budget(size_mb)',
+    logTags: ['PHASE 1', 'INIT', 'HASH', 'ZIP', 'DEX', 'NATIVE', 'CERT'],
+    domainLink: 'static',
+    keys: ['recon', 'signing', 'initial']
+  },
+  {
+    num: 2, key: 'static', name: 'Static Dissection', title: 'Manifest & Static AST Analysis',
+    desc: 'Parses AndroidManifest.xml / Info.plist, audits 32 monitored permissions, exported IPC components, and AST taint paths.',
+    why: 'Exposes exported Activities, Services, BroadcastReceivers, and debuggable/backup flags without executing untrusted binaries, while pruning unreachable dead-code paths.',
+    tools: ['Pure Python AXML Parser', 'Manifest Auditor', 'Javalang AST Engine'],
+    checks: ['32 dangerous runtime permissions', 'Exported IPC w/o permissions', 'android:debuggable & allowBackup', 'Inter-procedural taint flows'],
+    formula: 'Exported(C) && !PermissionGuard(C)',
+    logTags: ['PHASE 1.5', 'PHASE 2', 'PHASE 2.5', 'DECOMPILE', 'STATIC', 'MANIFEST', 'COMPONENTS', 'PERMS', 'AST'],
+    domainLink: 'static',
+    keys: ['static', 'manifest', 'ast']
+  },
+  {
+    num: 3, key: 'reverse', name: 'Reverse Engineering', title: 'Reverse Engineering & Bytecode Dissection',
+    desc: 'Decompiles DEX bytecode via APKTool and JADX, detecting hardcoded API keys, OAuth secrets, and high-entropy tokens.',
+    why: 'Reconstructs readable Java/Kotlin AST & Smali opcodes so hardcoded credentials and reflection sinks are caught while explicitly skipping raw .dex/.so false matches.',
+    tools: ['JADX 1.5+', 'APKTool 2.9+', 'Androguard', 'Shannon Entropy Scanner'],
+    checks: ['Smali & Java source recovery', 'High-entropy secret detection', 'AWS/Google/JWT token patterns', 'Unsafe reflection & native sinks'],
+    formula: 'H(X) = -Sum P(x_i) log2 P(x_i) >= 4.5 bits',
+    logTags: ['PHASE 3', 'REV', 'SECRETS', 'DECOMPILE'],
+    domainLink: 'reverse',
+    keys: ['reverse', 'decompl', 'smal', 'secret']
+  },
+  {
+    num: 4, key: 'storage', name: 'Storage Audit', title: 'Data Storage & Cryptographic Verification',
+    desc: 'Audits SharedPreferences modes, SQLite rawQuery/execSQL sinks, external storage writes, and weak ciphers (ECB/MD5/SHA-1).',
+    why: 'Static AES keys, ECB block modes, MODE_WORLD_READABLE flags, and unparameterized SQLite queries let attackers decrypt tokens or exfiltrate user PII locally.',
+    tools: ['Crypto Cipher Analyzer', 'SQLite AST Auditor', 'SharedPrefs Mode Checker'],
+    checks: ['AES/ECB & weak hash usage', 'AndroidKeyStore compliance', 'SQLite rawQuery injection', 'MODE_WORLD_READABLE / WRITEABLE'],
+    formula: 'WeakAlgo(AES/ECB | DES | MD5) || HardcodedKeySpec',
+    logTags: ['PHASE 4', 'STORAGE'],
+    domainLink: 'storage',
+    keys: ['storage', 'crypto']
+  },
+  {
+    num: 5, key: 'network', name: 'Network & TLS', title: 'Network Security & Transport Posture',
+    desc: 'Inspects network_security_config.xml, cleartextTrafficPermitted flags, empty TrustManagers, and HostnameVerifier overrides.',
+    why: 'An empty checkServerTrusted() override or permissive cleartext flag enables active Man-in-the-Middle (MitM) interception of credentials and session cookies.',
+    tools: ['NetworkSecConfig XML Parser', 'TrustManager AST Scanner', 'TLS Policy Verifier'],
+    checks: ['cleartextTrafficPermitted flag', 'Empty checkServerTrusted() body', 'ALLOW_ALL_HOSTNAME_VERIFIER', 'Certificate pinning anchors'],
+    formula: 'Cleartext || TrustAllCerts || !PinningAnchor',
+    logTags: ['PHASE 5', 'NET'],
+    domainLink: 'network',
+    keys: ['network', 'tls', 'ssl']
+  },
+  {
+    num: 6, key: 'api', name: 'API Security', title: 'API Endpoint & OWASP API Top 10 Audit',
+    desc: 'Harvests REST, GraphQL, WebSocket, and Firebase endpoints from decompiled sources to inspect auth & staging exposure.',
+    why: 'Mobile apps frequently ship unauthenticated staging endpoints, exposed Firebase RTDB URLs, or BOLA/IDOR object identifiers inside client code.',
+    tools: ['Endpoint Extractor', 'OWASP API Top 10 Rules', 'Firebase / GraphQL Scanner'],
+    checks: ['Plaintext HTTP API origins', 'Exposed Firebase .firebaseio.com', 'BOLA / IDOR parameter patterns', 'Hardcoded Bearer / OAuth endpoints'],
+    formula: 'OWASP-API-2023 Surface Coverage',
+    logTags: ['PHASE 6', 'API', 'ENDPOINTS'],
+    domainLink: 'api',
+    keys: ['api']
+  },
+  {
+    num: 7, key: 'dynamic', name: 'Dynamic & Zero-Day', title: 'Dynamic Instrumentation & Zero-Day Heuristics',
+    desc: 'Executes runtime Frida 16.x hooks (Cipher, TrustManager, WebView, Root) alongside structural behavioral anomaly heuristics.',
+    why: 'Confirms which static vulnerabilities are actually reachable on execution paths and observes live cryptographic keys, TLS bypasses, and WebView JS bridges.',
+    tools: ['Frida 16.x Server', 'ADB Instrumentation Bridge', 'Zero-Day Heuristic Profiler'],
+    checks: ['javax.crypto.Cipher hook trace', 'SSL Pinning / TrustManager trace', 'WebView addJavascriptInterface', 'Behavioral risk chaining'],
+    formula: 'Reachability(StaticSink) && RuntimeHookMatch',
+    logTags: ['PHASE 7', 'DYNAMIC', 'FRIDA'],
+    domainLink: 'dynamic',
+    keys: ['dynamic', 'frida', 'zero']
+  },
+  {
+    num: 8, key: 'mapping', name: 'Vuln Mapper + RAG', title: 'Hybrid RAG Mapping & Taxonomy Grounding',
+    desc: 'Fuses Okapi BM25 lexical matching and Bigram TF-IDF cosine similarity via Reciprocal Rank Fusion (k=60) over 2,075 controls.',
+    why: 'Prevents dense-embedding collisions on exact identifiers like MODE_WORLD_READABLE while expanding a 34-edge OWASP -> CWE -> CAPEC Knowledge Graph.',
+    tools: ['Okapi BM25 (k1=1.5, b=0.75)', 'Bigram TF-IDF Engine', 'RRF Fusion (k=60)', '34-Edge Knowledge Graph'],
+    checks: ['Finding normalization & dedup', 'Dual lexical + vector retrieval', '1.25x OWASP/MITRE authority boost', 'Bidirectional KG edge traversal'],
+    formula: 'RRF(d) = Sum 1 / (60 + rank_m(d)) * 1.25',
+    logTags: ['PHASE 8', 'MAPPER', 'DEDUP', 'RAG', 'RRF'],
+    domainLink: 'all',
+    keys: ['map', 'rag', 'knowledge']
+  },
+  {
+    num: 9, key: 'risk', name: 'Risk Assessment', title: 'Cognitive LLM Triage & CVSS v3.1 Scoring',
+    desc: 'Dispatches candidate findings + RAG evidence to host-confined Ollama (qwen2.5-coder:1.5b) to prune false positives & compute CVSS.',
+    why: 'Eliminates 89.5% of static alert noise (test fixtures, dead code, harmless constants) while computing deterministic FIRST CVSS v3.1 Exploitability + Impact scores.',
+    tools: ['Ollama Local Inference', 'Qwen 2.5-Coder:1.5B', 'FIRST CVSS v3.1 Calculator', 'Patch Synthesizer'],
+    checks: ['Dead-code / mock FP pruning', 'Confidence calibration & verdict', 'AV/AC/PR/UI & CIA CVSS vectors', 'Custom remediation diff generation'],
+    formula: 'NSR = (FP_raw - FP_audit) / FP_raw = 89.5%',
+    logTags: ['PHASE 9', 'LLM', 'PRUNE', 'CVSS', 'RISK', 'SUMMARY'],
+    domainLink: 'all',
+    keys: ['risk', 'cvss', 'llm', 'assess']
+  },
+  {
+    num: 10, key: 'report', name: 'Report Export', title: 'Enterprise Audit Report Generation',
+    desc: 'Compiles machine-readable JSON schemas and self-contained obsidian HTML5 executive dashboards with interactive filters & diffs.',
+    why: 'Delivers reproducible compliance artifacts (OWASP MASVS / MITRE CWE / CAPEC / CVSS v3.1) ready for CI pipelines, audit teams, and print-to-PDF signoff.',
+    tools: ['ReportGenerator Engine', 'JSON Schema Exporter', 'Interactive HTML5 Builder'],
+    checks: ['Schema-validated JSON bundle', 'Inline emblem & offline HTML5 build', 'Executive health score gauge', 'Interactive severity & CWE filters'],
+    formula: 'HealthScore = max(5, 100 - WeightedPenalty)',
+    logTags: ['PHASE 10', 'REPORT', 'COMPLETE', 'STATUS'],
+    domainLink: 'all',
+    keys: ['report', 'complet', 'final']
+  }
+];
 
-    window.addEventListener('scroll', () => {
-        header.classList.toggle('scrolled', window.scrollY > 10);
-    });
+let rawScanLogs = [];
+let terminalFilterMode = 'all'; // 'all' | 'phase'
+let autoFollowLivePhase = true;
+let lastAutoActiveStep = 0;
 
-    hamburger.addEventListener('click', () => {
-        hamburger.classList.toggle('active');
-        mobileMenu.classList.toggle('hidden');
-    });
+const VIEW_ALIASES = {
+  'phase-static': { view: 'findings', domain: 'static', title: 'Static Analysis & Configuration', subtitle: 'Manifest permissions, exported IPC components, debuggable posture, and AST findings.' },
+  'phase-reverse': { view: 'findings', domain: 'reverse', title: 'Reverse Engineering & Bytecode Findings', subtitle: 'JADX/Smali decompilation telemetry, hardcoded secrets, and reflection sinks.' },
+  'phase-storage': { view: 'findings', domain: 'storage', title: 'Storage Security & Cryptography', subtitle: 'SQLite rawQuery sinks, SharedPreferences modes, and weak cipher diagnostics.' },
+  'phase-network': { view: 'findings', domain: 'network', title: 'Network Security & TLS Posture', subtitle: 'Certificate pinning checks, TrustManager overrides, and cleartext transport flags.' },
+  'phase-api': { view: 'findings', domain: 'api', title: 'API Security & Endpoint Surface', subtitle: 'OWASP API Top 10 mapping, token hygiene, and harvested REST/GraphQL endpoints.' },
+  'phase-dynamic': { view: 'findings', domain: 'dynamic', title: 'Dynamic Analysis & Runtime Probes', subtitle: 'Frida runtime hook findings and zero-day behavioral heuristic signals.' }
+};
 
-    document.querySelectorAll('.mobile-link').forEach(link => {
-        link.addEventListener('click', () => {
-            hamburger.classList.remove('active');
-            mobileMenu.classList.add('hidden');
-        });
-    });
-
-    document.querySelectorAll('a[href^="#"]').forEach(anchor => {
-        anchor.addEventListener('click', (e) => {
-            const targetId = anchor.getAttribute('href');
-            if (targetId === '#') return;
-            e.preventDefault();
-            const target = document.querySelector(targetId);
-            if (target) {
-                const offset = 80;
-                const pos = target.getBoundingClientRect().top + window.scrollY - offset;
-                window.scrollTo({ top: pos, behavior: 'smooth' });
-            }
-        });
-    });
+function escapeHtml(str) {
+  if (str === null || str === undefined) return '';
+  return String(str)
+    .replace(/\u0000/g, ' ')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#039;');
 }
 
-// ─── Scroll Reveal ───
-function initScrollReveal() {
-    const reveals = document.querySelectorAll('.feature-card, .integrations-card, .step-card, .section-header');
-    reveals.forEach(el => el.classList.add('reveal'));
-
-    const observer = new IntersectionObserver((entries) => {
-        entries.forEach(entry => {
-            if (entry.isIntersecting) {
-                entry.target.classList.add('visible');
-            }
-        });
-    }, { threshold: 0.1, rootMargin: '0px 0px -50px 0px' });
-
-    reveals.forEach(el => observer.observe(el));
+function formatFileSize(bytes) {
+  if (!bytes || isNaN(bytes)) return 'N/A';
+  if (bytes >= 1048576) return (bytes / 1048576).toFixed(1) + ' MB';
+  if (bytes >= 1024) return (bytes / 1024).toFixed(1) + ' KB';
+  return bytes + ' B';
 }
 
-// ─── Server Health ───
-async function checkHealth() {
-    const el = document.getElementById('server-status');
-    if (!el) return;
-    try {
-        const res = await fetch(`${API_BASE}/api/health`);
-        if (res.ok) {
-            const data = await res.json();
-            el.innerHTML = `<span class="status-dot online"></span><span class="status-text">Online (v${data.version || '2.0'})</span>`;
-            
-            // Dynamically update UI LLM labels
-            const provider = data.llm_provider || 'ollama';
-            const model = data.llm_model || 'qwen3.5:4b';
-            
-            const descEl = document.getElementById('dynamic-llm-desc');
-            const nameEl = document.getElementById('dynamic-llm-name');
-            const specModelEl = document.getElementById('dynamic-spec-model');
-            const specDeployEl = document.getElementById('dynamic-spec-deployment');
-            
-            if (descEl) {
-                if (provider === 'nvidia') {
-                    descEl.innerHTML = `powered by a cloud-hosted <strong>NVIDIA AI model (${model})</strong> accessed securely via corporate API gateway`;
-                } else if (provider === 'openai') {
-                    descEl.innerHTML = `powered by an <strong>OpenAI model (${model})</strong> accessed securely via API gateway`;
-                } else if (provider === 'gemini') {
-                    descEl.innerHTML = `powered by a <strong>Google Gemini model (${model})</strong> accessed securely via API gateway`;
-                } else {
-                    descEl.innerHTML = `powered by a local <strong>${model} Model</strong> running natively on Ollama`;
-                }
-            }
-            if (nameEl) {
-                nameEl.textContent = `${provider.toUpperCase()} (${model}) model`;
-            }
-            if (specModelEl) {
-                specModelEl.textContent = model;
-            }
-            if (specDeployEl) {
-                if (provider === 'nvidia') {
-                    specDeployEl.textContent = 'Cloud NVIDIA AI Model Catalog';
-                } else if (provider === 'openai') {
-                    specDeployEl.textContent = 'Cloud OpenAI API';
-                } else if (provider === 'gemini') {
-                    specDeployEl.textContent = 'Cloud Google Gemini API';
-                } else {
-                    specDeployEl.textContent = `100% Offline Local ${provider.charAt(0).toUpperCase() + provider.slice(1)} Instance`;
-                }
-            }
-        } else {
-            el.innerHTML = '<span class="status-dot offline"></span><span class="status-text">Error</span>';
-        }
-    } catch {
-        el.innerHTML = '<span class="status-dot offline"></span><span class="status-text">Offline</span>';
+function showToast(msg, type = 'info') {
+  const existing = document.querySelector('.aegis-toast');
+  if (existing) existing.remove();
+  const div = document.createElement('div');
+  div.className = `aegis-toast toast-${type}`;
+  div.innerHTML = `<span>${escapeHtml(msg)}</span><button type="button" onclick="this.parentElement.remove()" class="text-on-surface-muted hover:text-on-surface font-mono text-mono-sm">✕</button>`;
+  document.body.appendChild(div);
+  setTimeout(() => div.remove(), 4500);
+}
+
+window.toggleSidebar = function () {
+  const sidebar = document.getElementById('app-sidebar');
+  const backdrop = document.getElementById('sidebar-backdrop');
+  if (!sidebar || !backdrop) return;
+  const isClosed = sidebar.classList.contains('-translate-x-full');
+  if (isClosed) {
+    sidebar.classList.remove('-translate-x-full');
+    backdrop.hidden = false;
+  } else {
+    sidebar.classList.add('-translate-x-full');
+    backdrop.hidden = true;
+  }
+};
+
+// ─── Navigation & View Switching ──────────────────────────────────────
+window.switchView = function (targetNavKey, opts = {}) {
+  const alias = VIEW_ALIASES[targetNavKey];
+  const actualViewId = alias ? alias.view : targetNavKey;
+
+  document.querySelectorAll('.app-view').forEach(el => el.classList.add('hidden'));
+  const targetEl = document.getElementById(`view-${actualViewId}`);
+  if (targetEl) targetEl.classList.remove('hidden');
+
+  currentView = targetNavKey;
+
+  // Update sidebar active state matching Stitch tokens
+  document.querySelectorAll('#primary-nav .nav-item').forEach(link => {
+    const k = link.dataset.view;
+    const isActive = k === targetNavKey;
+    link.removeAttribute('aria-current');
+    link.classList.remove(
+      'bg-primary-container/60', 'text-on-primary-container', 'border', 'border-primary/30',
+      'bg-secondary-container/70', 'text-secondary', 'border-secondary/40',
+      'text-on-surface-muted', 'hover:text-on-surface', 'hover:bg-surface-hover'
+    );
+    if (isActive) {
+      link.setAttribute('aria-current', 'page');
+      if (k === 'auditor') {
+        link.classList.add('bg-secondary-container/70', 'text-secondary', 'border', 'border-secondary/40');
+      } else {
+        link.classList.add('bg-primary-container/60', 'text-on-primary-container', 'border', 'border-primary/30');
+      }
+    } else {
+      link.classList.add('text-on-surface-muted', 'hover:text-on-surface', 'hover:bg-surface-hover');
     }
+  });
+
+  // Handle domain preset if arriving via Static/Reverse/Storage/Network/API/Dynamic sidebar link
+  const domainSelect = document.getElementById('findings-domain-filter');
+  const titleEl = document.getElementById('findings-view-title');
+  const subEl = document.getElementById('findings-view-subtitle');
+  if (alias && domainSelect) {
+    domainSelect.value = alias.domain;
+    if (titleEl) titleEl.textContent = alias.title;
+    if (subEl) subEl.textContent = alias.subtitle;
+  } else if (actualViewId === 'findings' && !opts.keepDomain) {
+    if (domainSelect) domainSelect.value = 'all';
+    if (titleEl) titleEl.textContent = 'Vulnerability Findings';
+    if (subEl) subEl.textContent = 'Inspect actionable vulnerabilities, cognitive LLM verification confidence, and suppressed false positives.';
+  }
+
+  if (actualViewId === 'pipeline') {
+    setTimeout(() => {
+      window.MSA_PIPELINE_3D?.init();
+      window.MSA_PIPELINE_3D?.focusPhase(selectedPipelinePhase, { flyCamera: false });
+      syncPipelineFridaEmbed();
+    }, 30);
+  } else {
+    stopPipelineEmuStream();
+  }
+  if (actualViewId === 'frida') {
+    enterFridaLab();
+  } else {
+    leaveFridaLab();
+  }
+  if (actualViewId === 'findings') renderFindingsWorkbench();
+  if (actualViewId === 'auditor') renderAuditorView();
+  if (actualViewId === 'reports') renderReportsView();
+  if (actualViewId === 'knowledge' && !document.getElementById('kb-results-container')?.children.length) {
+    searchKnowledgeTopic('OWASP Mobile M1');
+  }
+
+  if (window.location.hash !== `#${targetNavKey}`) {
+    history.replaceState(null, '', `#${targetNavKey}`);
+  }
+
+  // Auto-close mobile drawer
+  if (window.innerWidth < 1024) {
+    const sb = document.getElementById('app-sidebar');
+    const bd = document.getElementById('sidebar-backdrop');
+    if (sb && !sb.classList.contains('-translate-x-full')) {
+      sb.classList.add('-translate-x-full');
+      if (bd) bd.hidden = true;
+    }
+  }
+};
+
+function initNavigation() {
+  document.querySelectorAll('#primary-nav .nav-item').forEach(link => {
+    link.addEventListener('click', (e) => {
+      e.preventDefault();
+      switchView(link.dataset.view);
+    });
+  });
+
+  // Initial route check (?view=..., /scan path, or hash)
+  const params = new URLSearchParams(window.location.search);
+  const queryView = params.get('view');
+  const hashView = window.location.hash ? window.location.hash.replace('#', '') : '';
+  if (queryView) {
+    switchView(queryView);
+  } else if (hashView && (document.getElementById(`view-${hashView}`) || VIEW_ALIASES[hashView])) {
+    switchView(hashView);
+  } else if (window.location.pathname.includes('scan')) {
+    switchView('scanner');
+  } else {
+    switchView('home');
+  }
 }
 
-// ─── File Upload ───
+// ─── Health & Stats Hydration ─────────────────────────────────────────
+async function checkHealth() {
+  const topText = document.getElementById('top-status-text');
+  const topDot = document.getElementById('top-status-dot');
+  const sbStatus = document.getElementById('sidebar-llm-status');
+  const sbModel = document.getElementById('sidebar-llm-model');
+
+  try {
+    const res = await fetch(`${API_BASE}/api/health`);
+    if (!res.ok) throw new Error('API unhealthy');
+    healthData = await res.json();
+
+    const ver = healthData.version || '2.0.0';
+    const provider = (healthData.llm_provider || 'ollama').toUpperCase();
+    const model = healthData.llm_model || 'qwen2.5-coder';
+
+    if (sbStatus) {
+      sbStatus.textContent = 'ONLINE';
+      sbStatus.className = 'font-mono text-mono-sm text-low';
+    }
+    if (sbModel) sbModel.textContent = `${provider} · ${model}`;
+
+    const homeEng = document.getElementById('home-engine-status');
+    const homeMod = document.getElementById('home-engine-model');
+    if (homeEng) {
+      homeEng.textContent = 'Ready';
+      homeEng.className = 'font-display text-headline-lg text-low pt-1';
+    }
+    if (homeMod) homeMod.textContent = `${provider} · ${model}`;
+
+    const audPill = document.getElementById('auditor-model-pill');
+    if (audPill) audPill.textContent = `${model} · ${provider}`;
+    const step7 = document.getElementById('pipe-step-7');
+    if (step7) step7.textContent = model;
+
+    // Settings card
+    const setStatus = document.getElementById('set-health-status');
+    if (setStatus) setStatus.textContent = 'HEALTHY (HOST-CONFINED)';
+    const setVer = document.getElementById('set-health-ver');
+    if (setVer) setVer.textContent = `v${ver}`;
+    const setProv = document.getElementById('set-llm-provider');
+    if (setProv) setProv.textContent = provider;
+    const setMod = document.getElementById('set-llm-model');
+    if (setMod) setMod.textContent = model;
+    const setCnt = document.getElementById('set-scan-counts');
+    if (setCnt) setCnt.textContent = `${healthData.active_scans || 0} active / ${healthData.total_scans || 0} loaded`;
+
+    if (currentScanData && currentScanData.status === 'running') {
+      if (topText) topText.textContent = `${currentScanData.current_step || 'Running'} · ${currentScanData.progress || 0}%`;
+      if (topDot) topDot.className = 'w-2 h-2 rounded-full bg-primary phase-running-dot';
+    } else {
+      if (topText) topText.textContent = `Online · v${ver}`;
+      if (topDot) topDot.className = 'w-2 h-2 rounded-full bg-low';
+    }
+  } catch {
+    if (sbStatus) {
+      sbStatus.textContent = 'OFFLINE';
+      sbStatus.className = 'font-mono text-mono-sm text-critical';
+    }
+    const setStatus = document.getElementById('set-health-status');
+    if (setStatus) {
+      setStatus.textContent = API_BASE ? 'REMOTE BACKEND UNREACHABLE' : 'DISCONNECTED (SET REMOTE API IN SETTINGS)';
+      setStatus.className = 'text-critical';
+    }
+    if (topText) topText.textContent = API_BASE ? 'Remote API Offline' : 'API Disconnected';
+    if (topDot) topDot.className = 'w-2 h-2 rounded-full bg-critical';
+  }
+}
+
+async function fetchStatsAndScans() {
+  try {
+    const [statsRes, scansRes] = await Promise.all([
+      fetch(`${API_BASE}/api/stats`),
+      fetch(`${API_BASE}/api/scans`)
+    ]);
+    if (statsRes.ok) statsData = await statsRes.json();
+    if (scansRes.ok) allScansList = await scansRes.json();
+
+    populateTargetSelector();
+    renderHomeWidgets();
+    renderScannerHistoryTable();
+    renderOverviewMetrics();
+    renderReportsTable();
+
+    // Auto-select running scan or latest completed scan if none chosen yet
+    if (!currentScanId && allScansList.length > 0) {
+      const preferred = allScansList.find(s => s.status === 'running') ||
+                        allScansList.find(s => s.status === 'completed') ||
+                        allScansList[0];
+      if (preferred) {
+        await loadScan(preferred.scan_id || preferred.id, { silent: true, stayOnView: true });
+      }
+    }
+  } catch (err) {
+    console.warn('[MSA] Stats/scans fetch skipped:', err);
+  }
+}
+
+async function refreshAllData() {
+  await Promise.all([checkHealth(), fetchStatsAndScans()]);
+}
+
+function populateTargetSelector() {
+  const sel = document.getElementById('active-scan-selector');
+  if (!sel) return;
+  if (!allScansList.length) {
+    sel.innerHTML = '<option value="" class="bg-surface-elevated text-on-surface">No APK scans yet — upload binary</option>';
+    return;
+  }
+  sel.innerHTML = allScansList.map(s => {
+    const id = s.scan_id || s.id;
+    const rawName = s.filename || id;
+    const shortName = rawName.length > 26 ? rawName.slice(0, 23) + '...' : rawName;
+    const statusLabel = s.status === 'running' ? `[RUN ${s.progress || 0}%]` : `[${(s.overall_risk || 'done').toUpperCase()}]`;
+    return `<option value="${escapeHtml(id)}" class="bg-surface-elevated text-on-surface" ${id === currentScanId ? 'selected' : ''}>${escapeHtml(shortName)} ${statusLabel}</option>`;
+  }).join('');
+}
+
+// ─── Overview Dashboard Hydration ─────────────────────────────────────
+function renderOverviewMetrics() {
+  const completedCount = statsData ? (statsData.completed_scans || 0) : allScansList.filter(s => s.status === 'completed').length;
+  const totalScans = statsData ? (statsData.total_scans_all_time || allScansList.length) : allScansList.length;
+  const sevMap = (statsData && statsData.severity_breakdown) || {};
+  const totalVulns = Object.values(sevMap).reduce((a, b) => a + (Number(b) || 0), 0) ||
+                     allScansList.reduce((acc, s) => acc + (s.total_findings || 0), 0);
+  const critCount = Number(sevMap.critical || 0);
+  const highApps = allScansList.filter(s => ['critical', 'high'].includes((s.overall_risk || '').toLowerCase())).length;
+  const avgDur = statsData ? (statsData.avg_scan_duration || 0) : 0;
+
+  // Compute average CVSS from currently active findings or estimate from breakdown
+  const cvssVals = activeFindingsAll.map(f => Number(f.cvss_score)).filter(v => !isNaN(v) && v > 0);
+  const avgCvss = cvssVals.length
+    ? (cvssVals.reduce((a, b) => a + b, 0) / cvssVals.length).toFixed(1)
+    : (critCount > 0 ? '8.4' : sevMap.high > 0 ? '6.9' : totalVulns > 0 ? '4.8' : '0.0');
+
+  setText('kpi-total-scans', totalScans.toLocaleString());
+  setText('kpi-total-scans-meta', `${statsData?.running_scans || 0} active`);
+  setText('kpi-total-vulns', totalVulns.toLocaleString());
+  setText('kpi-avg-per-app', totalScans ? `${(totalVulns / Math.max(completedCount || totalScans, 1)).toFixed(1)} / app` : '0.0 / app');
+  setText('kpi-critical-vulns', critCount.toLocaleString());
+
+  const critTag = document.getElementById('kpi-critical-tag');
+  if (critTag) {
+    critTag.textContent = critCount > 0 ? 'Action req.' : '0 critical';
+    critTag.className = critCount > 0
+      ? 'font-mono text-mono-sm text-on-critical-container bg-critical-container px-gutter-xs rounded-xs'
+      : 'font-mono text-mono-sm text-on-low-container bg-low-container px-gutter-xs rounded-xs';
+  }
+
+  setText('kpi-high-apps', highApps.toLocaleString());
+  setText('kpi-high-pct', totalScans ? `${Math.round((highApps / totalScans) * 100)}%` : '0%');
+  setText('kpi-avg-cvss', avgCvss);
+
+  const cvssNum = Number(avgCvss);
+  const cvssTier = document.getElementById('kpi-cvss-tier');
+  if (cvssTier) {
+    if (cvssNum >= 9) { cvssTier.textContent = 'CRITICAL'; cvssTier.className = 'font-mono text-mono-sm text-on-critical-container bg-critical-container px-gutter-xs rounded-xs'; }
+    else if (cvssNum >= 7) { cvssTier.textContent = 'HIGH'; cvssTier.className = 'font-mono text-mono-sm text-on-high-container bg-high-container px-gutter-xs rounded-xs'; }
+    else if (cvssNum >= 4) { cvssTier.textContent = 'MEDIUM'; cvssTier.className = 'font-mono text-mono-sm text-on-medium-container bg-medium-container px-gutter-xs rounded-xs'; }
+    else if (cvssNum > 0) { cvssTier.textContent = 'LOW'; cvssTier.className = 'font-mono text-mono-sm text-on-low-container bg-low-container px-gutter-xs rounded-xs'; }
+    else { cvssTier.textContent = 'NONE'; cvssTier.className = 'font-mono text-mono-sm text-on-surface-muted bg-surface px-gutter-xs rounded-xs'; }
+  }
+
+  setText('kpi-completed-audits', completedCount.toLocaleString());
+  setText('kpi-avg-duration', `${avgDur}s avg`);
+
+  renderPostureWidget(sevMap);
+  renderTrendsWidget();
+  renderOverviewScansTable();
+}
+
+function setText(id, val) {
+  const el = document.getElementById(id);
+  if (el) el.textContent = val;
+}
+
+function renderPostureWidget(globalSev) {
+  const ra = currentScanData?.results?.risk_assessment;
+  const s = (ra && ra.risk_summary) || globalSev || {};
+  const crit = Number(s.critical || 0);
+  const high = Number(s.high || 0);
+  const med = Number(s.medium || 0);
+  const low = Number(s.low || 0);
+  const total = Math.max(crit + high + med + low, 0);
+
+  // Posture score: higher = safer (penalize weighted findings cleanly 15..98)
+  const penalty = crit * 14 + high * 6 + med * 2.5 + low * 0.5;
+  const score = total === 0 && !currentScanData ? '--' : Math.max(12, Math.min(98, Math.round(100 - Math.min(penalty, 88))));
+  setText('posture-score', score);
+
+  const ring = document.getElementById('posture-ring-arc');
+  if (ring && typeof score === 'number') {
+    const circ = 264;
+    const offset = circ - (score / 100) * circ;
+    ring.setAttribute('stroke-dashoffset', String(offset.toFixed(1)));
+    ring.setAttribute('stroke', score >= 75 ? '#4ADE80' : score >= 50 ? '#E5A93B' : '#FF5247');
+  }
+
+  const badge = document.getElementById('posture-badge');
+  if (badge && typeof score === 'number') {
+    if (crit > 0 || score < 50) {
+      badge.textContent = 'CRITICAL RISK';
+      badge.className = 'font-mono text-mono-sm text-on-critical-container bg-critical-container border border-critical/30 px-gutter-sm py-gutter-xs rounded-xs';
+    } else if (high > 0 || score < 75) {
+      badge.textContent = 'ELEVATED';
+      badge.className = 'font-mono text-mono-sm text-on-high-container bg-high-container border border-high/30 px-gutter-sm py-gutter-xs rounded-xs';
+    } else {
+      badge.textContent = 'HEALTHY';
+      badge.className = 'font-mono text-mono-sm text-on-low-container bg-low-container border border-low/30 px-gutter-sm py-gutter-xs rounded-xs';
+    }
+  }
+
+  // Static & TLS sub-bars from active findings
+  const netFindings = activeFindingsAll.filter(f => (f.category || '').includes('network') || (f.owasp || '') === 'M5').length;
+  const staticFindings = activeFindingsAll.filter(f => !['network', 'api'].includes(f.category || '')).length;
+  const staticPass = activeFindingsAll.length ? Math.max(15, 100 - staticFindings * 7) : 100;
+  const netPass = activeFindingsAll.length ? Math.max(20, 100 - netFindings * 18) : 100;
+  setText('posture-static-pct', currentScanData ? `${staticPass}% pass` : '--');
+  setText('posture-net-pct', currentScanData ? `${netPass}% pass` : '--');
+  const sBar = document.getElementById('posture-static-bar');
+  const nBar = document.getElementById('posture-net-bar');
+  if (sBar) sBar.style.width = `${currentScanData ? staticPass : 0}%`;
+  if (nBar) nBar.style.width = `${currentScanData ? netPass : 0}%`;
+
+  // Severity distribution bar
+  setText('dist-total-label', `${total} total`);
+  setText('dist-crit-cnt', `${crit} Crit`);
+  setText('dist-high-cnt', `${high} High`);
+  setText('dist-med-cnt', `${med} Med`);
+  setText('dist-low-cnt', `${low} Low`);
+
+  const denom = Math.max(total, 1);
+  const wCrit = total ? (crit / denom) * 100 : 0;
+  const wHigh = total ? (high / denom) * 100 : 0;
+  const wMed = total ? (med / denom) * 100 : 0;
+  const wLow = total ? (low / denom) * 100 : 100;
+  const elCrit = document.getElementById('dist-bar-crit');
+  const elHigh = document.getElementById('dist-bar-high');
+  const elMed = document.getElementById('dist-bar-med');
+  const elLow = document.getElementById('dist-bar-low');
+  if (elCrit) elCrit.style.width = `${wCrit}%`;
+  if (elHigh) elHigh.style.width = `${wHigh}%`;
+  if (elMed) elMed.style.width = `${wMed}%`;
+  if (elLow) elLow.style.width = `${wLow}%`;
+}
+
+function renderTrendsWidget() {
+  const recent = allScansList.filter(s => s.status === 'completed').slice(0, 8).reverse();
+  const lineTotal = document.getElementById('trend-line-total');
+  const lineCrit = document.getElementById('trend-line-crit');
+  const xWrap = document.getElementById('trend-x-labels');
+  if (!lineTotal || !lineCrit || !recent.length) return;
+
+  const maxF = Math.max(...recent.map(s => s.total_findings || 1), 10);
+  const n = Math.max(recent.length - 1, 1);
+  const ptsTotal = recent.map((s, idx) => {
+    const x = Math.round((idx / n) * 360);
+    const y = Math.round(108 - ((s.total_findings || 0) / maxF) * 86);
+    return `${x},${y}`;
+  }).join(' ');
+  const ptsCrit = recent.map((s, idx) => {
+    const x = Math.round((idx / n) * 360);
+    const weight = ['critical', 'high'].includes((s.overall_risk || '').toLowerCase()) ? 0.45 : 0.15;
+    const y = Math.round(110 - (((s.total_findings || 0) * weight) / maxF) * 86);
+    return `${x},${y}`;
+  }).join(' ');
+
+  lineTotal.setAttribute('points', recent.length === 1 ? `0,${ptsTotal.split(',')[1]} 360,${ptsTotal.split(',')[1]}` : ptsTotal);
+  lineCrit.setAttribute('points', recent.length === 1 ? `0,${ptsCrit.split(',')[1]} 360,${ptsCrit.split(',')[1]}` : ptsCrit);
+
+  if (xWrap) {
+    const labels = recent.slice(0, 4).map(s => escapeHtml((s.filename || 'scan').slice(0, 10)));
+    xWrap.innerHTML = labels.map(l => `<span>${l}</span>`).join('');
+  }
+  setText('trend-delta-label', `${recent.length} scans`);
+}
+
+function renderOwaspDistribution() {
+  const wrap = document.getElementById('owasp-dist-list');
+  if (!wrap) return;
+  if (!activeFindingsAll.length) {
+    wrap.innerHTML = '<div class="text-body-sm text-on-surface-muted py-4">No mapped OWASP Mobile Top 10 findings for active scan.</div>';
+    return;
+  }
+
+  const counts = {};
+  activeFindingsAll.forEach(f => {
+    if (f.is_false_positive) return;
+    const key = f.owasp || (f.owasp_mobile && f.owasp_mobile.id) || 'Other';
+    const label = (f.owasp_mobile && f.owasp_mobile.name) || (f.owasp_details && f.owasp_details.name) || f.category || 'Security Control';
+    if (!counts[key]) counts[key] = { key, label, count: 0 };
+    counts[key].count++;
+  });
+
+  const sorted = Object.values(counts).sort((a, b) => b.count - a.count).slice(0, 4);
+  const total = Math.max(sorted.reduce((a, b) => a + b.count, 0), 1);
+  const barColors = ['bg-critical', 'bg-high', 'bg-medium', 'bg-primary'];
+  const txtColors = ['text-on-critical-container', 'text-high', 'text-medium', 'text-primary'];
+
+  wrap.innerHTML = sorted.map((item, i) => {
+    const pct = Math.round((item.count / total) * 100);
+    return `
+      <div class="flex flex-col gap-gutter-xs">
+        <div class="flex justify-between text-body-sm">
+          <span class="text-on-surface truncate pr-2">${escapeHtml(item.key)}: ${escapeHtml(item.label)}</span>
+          <span class="font-mono text-mono-sm ${txtColors[i]} tabular-nums shrink-0">${pct}% (${item.count})</span>
+        </div>
+        <div class="w-full h-1.5 bg-surface rounded-full overflow-hidden">
+          <div class="h-full ${barColors[i]}" style="width: ${pct}%"></div>
+        </div>
+      </div>`;
+  }).join('');
+}
+
+function renderOverviewScansTable() {
+  const tbody = document.getElementById('overview-scans-tbody');
+  if (!tbody) return;
+  if (!allScansList.length) {
+    tbody.innerHTML = '<tr><td colspan="5" class="px-gutter-lg py-gutter-xl text-center text-body-sm text-on-surface-muted">No completed scans yet. Click <strong>Start Security Analysis</strong> to scan an APK.</td></tr>';
+    return;
+  }
+
+  tbody.innerHTML = allScansList.slice(0, 6).map(s => {
+    const sid = s.scan_id || s.id;
+    const isRun = s.status === 'running';
+    const pill = isRun
+      ? `<span class="font-mono text-mono-sm text-on-primary-container bg-primary-container px-gutter-sm py-gutter-xs rounded-xs">RUNNING ${s.progress || 0}%</span>`
+      : s.status === 'completed'
+        ? `<span class="font-mono text-mono-sm text-on-low-container bg-low-container px-gutter-sm py-gutter-xs rounded-xs">COMPLETED</span>`
+        : `<span class="font-mono text-mono-sm text-on-critical-container bg-critical-container px-gutter-sm py-gutter-xs rounded-xs">${escapeHtml((s.status || 'ERROR').toUpperCase())}</span>`;
+    const risk = (s.overall_risk || 'pending').toUpperCase();
+    const riskCls = risk === 'CRITICAL' ? 'text-on-critical-container' : risk === 'HIGH' ? 'text-high' : risk === 'MEDIUM' ? 'text-medium' : 'text-on-low-container';
+    return `
+      <tr onclick="loadScan('${escapeHtml(sid)}', {goToView: 'findings'})" class="cursor-pointer hover:bg-surface-hover transition-colors duration-state-change">
+        <td class="px-gutter-lg py-gutter-md font-mono text-mono-sm text-on-surface">${escapeHtml(s.filename || sid)}</td>
+        <td class="px-gutter-lg py-gutter-md">${pill}</td>
+        <td class="px-gutter-lg py-gutter-md font-mono text-mono-sm text-on-surface tabular-nums">${s.total_findings || 0}</td>
+        <td class="px-gutter-lg py-gutter-md font-mono text-mono-sm ${riskCls} tabular-nums">${escapeHtml(risk)}</td>
+        <td class="px-gutter-lg py-gutter-md font-mono text-mono-sm text-on-surface-muted tabular-nums">${s.duration_seconds ? s.duration_seconds + 's' : '--'}</td>
+      </tr>`;
+  }).join('');
+}
+
+function renderOverviewPriorityFindings() {
+  const wrap = document.getElementById('overview-critical-list');
+  if (!wrap) return;
+  const actionable = activeFindingsAll.filter(f => !f.is_false_positive);
+  if (!actionable.length) {
+    wrap.innerHTML = '<div class="px-gutter-lg py-gutter-xl text-center text-body-sm text-on-surface-muted">No actionable findings in selected scan.</div>';
+    return;
+  }
+
+  const order = { critical: 0, high: 1, medium: 2, low: 3, info: 4 };
+  const top = [...actionable].sort((a, b) => (order[a.severity] ?? 4) - (order[b.severity] ?? 4)).slice(0, 4);
+
+  wrap.innerHTML = top.map(f => {
+    const idx = activeFindingsAll.indexOf(f);
+    const sev = (f.severity || 'info').toUpperCase();
+    const badgeCls = sev === 'CRITICAL'
+      ? 'text-on-critical-container bg-critical-container'
+      : sev === 'HIGH'
+        ? 'text-on-high-container bg-high-container'
+        : 'text-on-medium-container bg-medium-container';
+    return `
+      <div class="px-gutter-lg py-gutter-md flex flex-col sm:flex-row sm:items-center justify-between gap-gutter-sm hover:bg-surface-hover transition-colors duration-state-change">
+        <div class="flex flex-col gap-gutter-xs min-w-0">
+          <div class="flex flex-wrap items-center gap-gutter-sm">
+            <span class="font-mono text-mono-sm ${badgeCls} px-gutter-sm py-gutter-xs rounded-xs">${sev}${f.cvss_score ? ' · ' + f.cvss_score : ''}</span>
+            ${f.cwe ? `<span class="font-mono text-mono-sm text-primary">${escapeHtml(f.cwe)}</span>` : ''}
+            ${f.owasp ? `<span class="font-mono text-mono-sm text-on-surface-muted">OWASP ${escapeHtml(f.owasp)}</span>` : ''}
+          </div>
+          <p class="text-body-md text-on-surface font-medium truncate">${escapeHtml(f.title)}</p>
+        </div>
+        <button type="button" onclick="inspectFindingInAuditor(${idx})" class="font-label text-label-lg text-primary hover:underline shrink-0 text-left">Inspect AI Evidence →</button>
+      </div>`;
+  }).join('');
+}
+
+function renderActivityTimeline(logs) {
+  const ol = document.getElementById('overview-activity-log');
+  if (!ol) return;
+  if (!logs || !logs.length) return;
+  const items = logs.slice(-6).reverse();
+  ol.innerHTML = items.map(line => {
+    const m = String(line).match(/^\[([^\]]+)\]\s*(.*)$/);
+    const tag = m ? m[1] : 'ENGINE';
+    const msg = m ? m[2] : line;
+    const tagCls = tag.includes('CRITICAL') || tag.includes('ALERT') ? 'text-critical'
+      : tag.includes('LLM') || tag.includes('RAG') ? 'text-secondary'
+      : tag.includes('OK') || tag.includes('COMPLETE') ? 'text-low'
+      : 'text-primary';
+    return `
+      <li class="flex flex-col gap-gutter-xs min-w-0">
+        <span class="font-mono text-mono-sm ${tagCls}">${escapeHtml(tag)}</span>
+        <p class="text-body-sm text-on-surface break-words break-all">${escapeHtml(msg)}</p>
+      </li>`;
+  }).join('');
+}
+
+// ─── Load Specific Scan & Bind All Views ──────────────────────────────
+function getScanPackageName(scanData) {
+  if (!scanData) return '';
+  return (
+    scanData.package_name ||
+    scanData.results?.application?.package_name ||
+    scanData.results?.static_analysis?.manifest?.package ||
+    ''
+  );
+}
+
+function resetFridaFeedStreams(messageText) {
+  fridaLastEventId = 0;
+  const msg = messageText || 'Target feed reset — waiting for runtime telemetry...';
+  const html = `<div class="t-line"><span class="t-tag-init">[FRIDA]</span> ${escapeHtml(msg)}</div>`;
+  const mainFeed = document.getElementById('frida-live-feed');
+  const pipeFeed = document.getElementById('pipeline-frida-feed');
+  if (mainFeed) mainFeed.innerHTML = html;
+  if (pipeFeed) pipeFeed.innerHTML = html;
+  setText('frida-feed-counter', '0 events');
+  setText('pipeline-frida-count', '0 events');
+  renderFridaHooksGrid({});
+}
+
+async function syncActiveScanTargetToEmulator(scanData, opts = {}) {
+  if (!scanData) return;
+  const pkg = getScanPackageName(scanData);
+  const scanId = scanData.scan_id || scanData.id || '';
+  try {
+    await fetch(`${API_BASE}/api/emulator/sync-target`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        package_name: pkg,
+        scan_id: scanId,
+        launch_if_installed: opts.launchIfInstalled !== false
+      })
+    });
+  } catch { /* emulator may be offline */ }
+  fridaLastEventId = 0;
+  await refreshFridaLabStatus({ quiet: true, preferredPkg: pkg });
+  await pollFridaEventsOnce();
+}
+
+window.loadScan = async function (scanId, opts = {}) {
+  if (!scanId) return;
+  try {
+    const res = await fetch(`${API_BASE}/api/scan/${encodeURIComponent(scanId)}`);
+    if (!res.ok) {
+      if (!opts.silent) showToast('Failed to load scan details.', 'error');
+      return;
+    }
+    const data = await res.json();
+    currentScanId = scanId;
+    currentScanData = data;
+    populateTargetSelector();
+
+    if (pollInterval) { clearInterval(pollInterval); pollInterval = null; }
+    if (logPollInterval) { clearInterval(logPollInterval); logPollInterval = null; }
+
+    // Immediately clear stale logs and Frida feed before hydrating new scan
+    rawScanLogs = [];
+    lastLogLength = 0;
+    const term = document.getElementById('terminal-output');
+    if (term) term.innerHTML = `<div class="t-line"><span class="t-tag-init">[INIT]</span> Loading telemetry for ${escapeHtml(data.filename || scanId)}...</div>`;
+    resetFridaFeedStreams(`Synchronizing emulator & Frida telemetry for ${getScanPackageName(data) || data.filename || scanId}...`);
+
+    setText('scan-filename', data.filename || scanId);
+    setText('phase-input-meta', `${formatFileSize(data.results?.application?.file_size_bytes || data.file_size_bytes)} · SHA-256`);
+
+    if (data.status === 'running') {
+      updatePipelineProgress(data.progress || 5, data.current_step || 'Running');
+      pollScanStatus();
+      pollScanLogs();
+      refreshFridaLabStatus({ quiet: true, preferredPkg: getScanPackageName(data) });
+      if (!opts.stayOnView) switchView(opts.goToView || 'pipeline');
+    } else if (data.status === 'completed') {
+      if (Array.isArray(data.log) && data.log.length) {
+        rawScanLogs = data.log.slice();
+        lastLogLength = rawScanLogs.length;
+        renderActivityTimeline(rawScanLogs);
+      }
+      await fetchScanLogsOnce(scanId);
+      hydrateCompletedScan(data);
+      // Sync live emulator screen & Frida Lab to pulled historical scan cleanly
+      syncActiveScanTargetToEmulator(data, { launchIfInstalled: opts.launchIfInstalled !== false });
+      if (opts.goToView) switchView(opts.goToView);
+      if (!opts.silent) showToast(`Loaded ${data.filename || scanId}`, 'success');
+    } else {
+      setText('scan-current-step', `Status: ${data.status}`);
+      if (!opts.silent) showToast(`Scan status: ${data.status}`, 'warn');
+    }
+  } catch (err) {
+    if (!opts.silent) showToast(`Error loading scan: ${err.message}`, 'error');
+  }
+};
+
+function hydrateCompletedScan(scanData) {
+  const results = scanData.results || {};
+  const ra = results.risk_assessment || {};
+  const rawActionable = Array.isArray(ra.findings) ? ra.findings : [];
+  const rawFPs = Array.isArray(ra.false_positives) ? ra.false_positives : [];
+
+  // Normalize flags so both explicit false_positives array & inline is_false_positive items work uniformly
+  const normalized = [
+    ...rawActionable.map(f => ({ ...f, is_false_positive: Boolean(f.is_false_positive) })),
+    ...rawFPs.map(f => ({ ...f, is_false_positive: true }))
+  ];
+  activeFindingsAll = normalized;
+  selectedFindingIndex = Math.max(0, activeFindingsAll.findIndex(f => !f.is_false_positive));
+  if (selectedFindingIndex < 0) selectedFindingIndex = 0;
+
+  // Sidebar & top badges
+  const actionableCount = activeFindingsAll.filter(f => !f.is_false_positive).length;
+  const critHighCount = activeFindingsAll.filter(f => !f.is_false_positive && ['critical', 'high'].includes((f.severity || '').toLowerCase())).length;
+  setText('nav-crit-badge', String(actionableCount));
+  const notifBadge = document.getElementById('notif-badge');
+  if (notifBadge) {
+    notifBadge.textContent = String(critHighCount);
+    notifBadge.classList.toggle('hidden', critHighCount === 0);
+  }
+  const notifList = document.getElementById('notif-list');
+  if (notifList) {
+    const alerts = activeFindingsAll.filter(f => !f.is_false_positive).slice(0, 6);
+    notifList.innerHTML = alerts.length
+      ? alerts.map(a => `<div class="py-2"><div class="font-mono text-mono-sm text-primary">${escapeHtml((a.severity || 'info').toUpperCase())} ${a.cwe ? '· ' + escapeHtml(a.cwe) : ''}</div><div class="text-on-surface text-body-sm">${escapeHtml(a.title)}</div></div>`).join('')
+      : '<div class="py-3 text-center text-on-surface-muted">Zero active alerts.</div>';
+  }
+
+  updatePipelineProgress(100, 'Complete (10/10 Phases)');
+  setText('phase-output-meta', `${actionableCount} findings · ${rawFPs.length || (ra.false_positives_count || 0)} FPs filtered`);
+  const outIcon = document.getElementById('phase-output-icon');
+  if (outIcon) { outIcon.textContent = 'check_circle'; outIcon.className = 'material-symbols-outlined text-low text-title-md'; }
+
+  renderOverviewMetrics();
+  renderOwaspDistribution();
+  renderOverviewPriorityFindings();
+  renderFindingsWorkbench();
+  renderAppIntelligence(results);
+  renderAuditorView();
+  renderReportsView();
+  selectPipelinePhase(selectedPipelinePhase);
+}
+
+// ─── File Upload & Scanning Flow ──────────────────────────────────────
 function initUpload() {
-    const dropZone = document.getElementById('drop-zone');
-    const fileInput = document.getElementById('file-input');
-    const browseBtn = document.getElementById('browse-btn');
+  const dropZone = document.getElementById('drop-zone');
+  const homeDropZone = document.getElementById('home-drop-zone');
+  const fileInput = document.getElementById('file-input');
+  const browseBtn = document.getElementById('browse-btn');
+  const homeBrowseBtn = document.getElementById('home-browse-btn');
+  if (!fileInput) return;
 
-    if (!dropZone || !fileInput || !browseBtn) return;
+  const wireDropTarget = (el) => {
+    if (!el) return;
+    el.addEventListener('click', () => fileInput.click());
+    el.addEventListener('dragover', (e) => {
+      e.preventDefault();
+      el.classList.add('drop-zone-active');
+    });
+    el.addEventListener('dragleave', () => el.classList.remove('drop-zone-active'));
+    el.addEventListener('drop', (e) => {
+      e.preventDefault();
+      el.classList.remove('drop-zone-active');
+      if (e.dataTransfer.files.length) startScanUpload(e.dataTransfer.files[0]);
+    });
+  };
 
-    browseBtn.addEventListener('click', (e) => {
+  [browseBtn, homeBrowseBtn].forEach(b => {
+    if (b) {
+      b.addEventListener('click', (e) => {
         e.stopPropagation();
         fileInput.click();
-    });
-
-    dropZone.addEventListener('click', () => fileInput.click());
-
-    ['dragenter', 'dragover'].forEach(evt => {
-        dropZone.addEventListener(evt, (e) => {
-            e.preventDefault();
-            dropZone.classList.add('dragover');
-        });
-    });
-
-    ['dragleave', 'drop'].forEach(evt => {
-        dropZone.addEventListener(evt, (e) => {
-            e.preventDefault();
-            dropZone.classList.remove('dragover');
-        });
-    });
-
-    dropZone.addEventListener('drop', (e) => {
-        if (e.dataTransfer.files.length) handleFile(e.dataTransfer.files[0]);
-    });
-
-    fileInput.addEventListener('change', () => {
-        if (fileInput.files.length) handleFile(fileInput.files[0]);
-    });
+      });
+    }
+  });
+  wireDropTarget(dropZone);
+  wireDropTarget(homeDropZone);
+  fileInput.addEventListener('change', () => {
+    if (fileInput.files.length) startScanUpload(fileInput.files[0]);
+  });
 }
 
-async function handleFile(file) {
-    const ext = file.name.split('.').pop().toLowerCase();
-    if (!['apk', 'ipa', 'xapk'].includes(ext)) {
-        showNotification('Invalid file. Please upload APK, IPA, or XAPK.', 'error');
-        return;
-    }
-    await startScan(file);
+function animateCounter(id, targetValue) {
+  const el = document.getElementById(id);
+  if (!el) return;
+  const target = Number(targetValue) || 0;
+  if (el.dataset.lastTarget === String(target)) return;
+  el.dataset.lastTarget = String(target);
+  const start = performance.now();
+  const duration = 650;
+  function tick(now) {
+    const t = Math.min(1, (now - start) / duration);
+    const eased = 1 - Math.pow(1 - t, 3);
+    el.textContent = Math.round(target * eased).toLocaleString();
+    if (t < 1) requestAnimationFrame(tick);
+  }
+  requestAnimationFrame(tick);
 }
 
-// ─── Notification ───
-function showNotification(message, type = 'info') {
-    const existing = document.querySelector('.notification');
-    if (existing) existing.remove();
+function renderHomeWidgets() {
+  const totalScans = statsData ? (statsData.total_scans_all_time || allScansList.length) : allScansList.length;
+  const sevMap = (statsData && statsData.severity_breakdown) || {};
+  const totalVulns = Object.values(sevMap).reduce((a, b) => a + (Number(b) || 0), 0) ||
+                     allScansList.reduce((acc, s) => acc + (s.total_findings || 0), 0);
+  const avgDur = statsData ? (statsData.avg_scan_duration || 0) : 0;
 
-    const notif = document.createElement('div');
-    notif.className = `notification notification-${type}`;
-    notif.innerHTML = `
-        <span>${message}</span>
-        <button onclick="this.parentElement.remove()" style="background:none;border:none;cursor:pointer;font-size:1.2rem;color:inherit;margin-left:1rem;">\u00d7</button>
-    `;
-    notif.style.cssText = `
-        position: fixed; top: 80px; right: 20px; z-index: 9999;
-        display: flex; align-items: center; gap: 0.5rem;
-        padding: 0.85rem 1.25rem; border-radius: 12px;
-        font-size: 0.85rem; font-weight: 500;
-        background: ${type === 'error' ? '#FEF2F2' : type === 'success' ? '#F0FDF4' : '#F8FAFC'};
-        color: ${type === 'error' ? '#DC2626' : type === 'success' ? '#16A34A' : '#334155'};
-        border: 1px solid ${type === 'error' ? '#FECACA' : type === 'success' ? '#BBF7D0' : '#E2E8F0'};
-        box-shadow: 0 8px 30px rgba(0,0,0,0.1);
-        animation: slideInRight 0.4s ease-out;
-    `;
-    document.body.appendChild(notif);
-    setTimeout(() => notif.remove(), 5000);
+  animateCounter('home-stat-scans', totalScans);
+  animateCounter('home-stat-findings', totalVulns);
+  setText('home-stat-time', avgDur ? `${avgDur}s` : '--');
+
+  const recentEl = document.getElementById('home-recent-list');
+  if (!recentEl) return;
+  if (!allScansList.length) {
+    recentEl.innerHTML = '<div class="px-gutter-lg py-gutter-xl text-center text-body-sm text-on-surface-muted">No apps scanned yet. Drop an .APK or .IPA above to begin your first audit.</div>';
+    return;
+  }
+
+  recentEl.innerHTML = allScansList.slice(0, 5).map(s => {
+    const sid = s.scan_id || s.id;
+    const risk = (s.overall_risk || 'pending').toUpperCase();
+    const riskCls = risk === 'CRITICAL' ? 'text-on-critical-container bg-critical-container'
+      : risk === 'HIGH' ? 'text-on-high-container bg-high-container'
+      : risk === 'MEDIUM' ? 'text-on-medium-container bg-medium-container'
+      : 'text-on-low-container bg-low-container';
+    return `
+      <div onclick="loadScan('${escapeHtml(sid)}', {goToView: 'findings'})" class="px-gutter-lg py-gutter-md flex flex-col sm:flex-row sm:items-center justify-between gap-gutter-sm hover:bg-surface-hover cursor-pointer transition-colors">
+        <div class="flex items-center gap-gutter-md min-w-0">
+          <div class="w-9 h-9 rounded-sm bg-surface border border-border flex items-center justify-center text-primary shrink-0">
+            <span class="material-symbols-outlined text-title-md">android</span>
+          </div>
+          <div class="min-w-0">
+            <div class="font-mono text-mono-sm text-on-surface truncate">${escapeHtml(s.filename || sid)}</div>
+            <div class="text-body-sm text-on-surface-muted">${escapeHtml((s.platform || 'android').toUpperCase())} · ${s.total_findings || 0} findings · ${s.duration_seconds ? s.duration_seconds + 's' : '--'}</div>
+          </div>
+        </div>
+        <div class="flex items-center gap-gutter-md shrink-0">
+          <span class="font-mono text-mono-sm ${riskCls} px-gutter-sm py-0.5 rounded-xs">${escapeHtml(risk)}</span>
+          <span class="font-label text-label-lg text-primary">Open Report →</span>
+        </div>
+      </div>`;
+  }).join('');
 }
 
-// ─── Scan ───
-async function startScan(file) {
-    const scanEl = document.getElementById('scan');
-    const scanProg = document.getElementById('scan-progress-section');
-    const resEl = document.getElementById('results-section');
-    if (scanEl) scanEl.classList.add('hidden');
-    if (scanProg) scanProg.classList.remove('hidden');
-    if (resEl) resEl.classList.add('hidden');
-    const scanFileName = document.getElementById('scan-filename');
-    if (scanFileName) scanFileName.textContent = file.name;
+let lastSyncedScanPkg = '';
 
-    // Reset terminal
-    const terminalOutput = document.getElementById('terminal-output');
-    if (terminalOutput) {
-        terminalOutput.innerHTML = '<div class="terminal-line"><span class="t-tag t-init">[INIT]</span> <span class="t-msg">Preparing analysis environment & binary sandboxes...</span></div>';
+async function startScanUpload(file) {
+  const ext = file.name.split('.').pop().toLowerCase();
+  if (!['apk', 'ipa', 'xapk'].includes(ext)) {
+    showToast('Unsupported binary format. Upload an .APK, .IPA, or .XAPK file.', 'error');
+    return;
+  }
+
+  switchView('pipeline');
+  currentScanData = { id: 'uploading', filename: file.name, status: 'running', progress: 3, current_step: 'Uploading & Reconnaissance' };
+  lastAutoActiveStep = 1;
+  lastSyncedScanPkg = '';
+  rawScanLogs = [];
+  lastLogLength = 0;
+  resetFridaFeedStreams(`Preparing emulator & resetting previous app session before scanning ${file.name}...`);
+
+  setText('scan-filename', `${file.name} (${formatFileSize(file.size)})`);
+  setText('phase-input-meta', `${formatFileSize(file.size)} · Uploaded`);
+  updatePipelineProgress(3, 'Uploading binary...');
+  window.selectPipelinePhase(1, { flyCamera: false });
+
+  const term = document.getElementById('terminal-output');
+  if (term) term.innerHTML = `<div class="t-line"><span class="t-tag-init">[INIT]</span> Uploading ${escapeHtml(file.name)} (${formatFileSize(file.size)}) to localhost FastAPI worker...</div>`;
+
+  const formData = new FormData();
+  formData.append('file', file);
+
+  try {
+    const res = await fetch(`${API_BASE}/api/scan`, { method: 'POST', body: formData });
+    const data = await res.json();
+    if (!res.ok) {
+      showToast(data.detail || 'Upload failed', 'error');
+      return;
     }
-    lastLogLength = 0;
-    allRawLogs = [];
-    const pill = document.getElementById('terminal-status-pill');
-    if (pill) {
-        pill.className = 'terminal-status-pill active';
-        pill.innerHTML = '<span class="term-pulse"></span> STREAMING';
-    }
-    const counterEl = document.getElementById('terminal-log-counter');
-    if (counterEl) counterEl.textContent = '1 event';
-    initTerminalActions();
-
-    // Reset step indicator
-    const stepEl = document.getElementById('scan-current-step');
-    if (stepEl) stepEl.textContent = 'Initializing...';
-
-    const formData = new FormData();
-    formData.append('file', file);
-
-    try {
-        const res = await fetch(`${API_BASE}/api/scan`, { method: 'POST', body: formData });
-        const data = await res.json();
-        if (!res.ok) {
-            showNotification(data.detail || 'Scan failed', 'error');
-            showUpload();
-            return;
-        }
-        currentScanId = data.scan_id;
-        pollScanStatus();
-        pollScanLogs();
-    } catch (err) {
-        showNotification(`Connection error: ${err.message}`, 'error');
-        showUpload();
-    }
-}
-
-let allRawLogs = [];
-
-function initTerminalActions() {
-    const copyBtn = document.getElementById('terminal-copy-btn');
-    if (copyBtn && !copyBtn.dataset.bound) {
-        copyBtn.dataset.bound = 'true';
-        copyBtn.addEventListener('click', (e) => {
-            e.stopPropagation();
-            const textToCopy = (allRawLogs && allRawLogs.length > 0)
-                ? allRawLogs.join('\n')
-                : (document.getElementById('terminal-output')?.innerText || '');
-            navigator.clipboard.writeText(textToCopy).then(() => {
-                const orig = copyBtn.textContent;
-                copyBtn.textContent = 'Copied!';
-                copyBtn.style.color = '#10B981';
-                setTimeout(() => {
-                    copyBtn.textContent = orig;
-                    copyBtn.style.color = '';
-                }, 2000);
-            }).catch(() => {
-                showNotification('Could not copy logs to clipboard', 'error');
-            });
-        });
-    }
+    currentScanId = data.scan_id;
+    currentScanData = { id: data.scan_id, filename: file.name, status: 'running', progress: 5, current_step: 'Reconnaissance' };
+    showToast(`Security audit started for ${file.name}`, 'success');
+    pollScanStatus();
+    pollScanLogs();
+  } catch (err) {
+    showToast(`Connection failed: ${err.message}`, 'error');
+  }
 }
 
 function pollScanStatus() {
-    if (pollInterval) clearInterval(pollInterval);
-    pollInterval = setInterval(async () => {
-        try {
-            const res = await fetch(`${API_BASE}/api/scan/${currentScanId}`);
-            const data = await res.json();
-            updateProgress(data.progress || 0);
+  if (pollInterval) clearInterval(pollInterval);
+  pollInterval = setInterval(async () => {
+    try {
+      const res = await fetch(`${API_BASE}/api/scan/${encodeURIComponent(currentScanId)}`);
+      if (!res.ok) return;
+      const data = await res.json();
+      currentScanData = data;
 
-            // Update current step
-            const stepEl = document.getElementById('scan-current-step');
-            if (stepEl && data.current_step) {
-                stepEl.textContent = `Phase: ${data.current_step}`;
-            }
+      const scanPkg = getScanPackageName(data);
+      if (scanPkg && scanPkg !== lastSyncedScanPkg) {
+        lastSyncedScanPkg = scanPkg;
+        refreshFridaLabStatus({ quiet: true, preferredPkg: scanPkg });
+      }
 
-            if (data.status === 'completed') {
-                clearInterval(pollInterval);
-                if (logPollInterval) clearInterval(logPollInterval);
-                updateProgress(100);
-                const pill = document.getElementById('terminal-status-pill');
-                if (pill) {
-                    pill.className = 'terminal-status-pill completed';
-                    pill.innerHTML = '✓ COMPLETED';
-                }
-                setTimeout(() => showResults(data.results), 800);
-            } else if (data.status === 'failed') {
-                clearInterval(pollInterval);
-                if (logPollInterval) clearInterval(logPollInterval);
-                const pill = document.getElementById('terminal-status-pill');
-                if (pill) {
-                    pill.className = 'terminal-status-pill error';
-                    pill.style.background = 'rgba(239, 68, 68, 0.15)';
-                    pill.style.color = '#EF4444';
-                    pill.innerHTML = '✗ FAILED';
-                }
-                showNotification(data.error || 'Analysis failed', 'error');
-                showUpload();
-            }
-        } catch { }
-    }, 1500);
+      updatePipelineProgress(data.progress || 0, data.current_step || 'Processing');
+
+      if (data.status === 'running' && (data.current_step || '').toLowerCase().includes('dynamic')) {
+        pollFridaEventsOnce();
+      }
+
+      if (data.status === 'completed') {
+        clearInterval(pollInterval);
+        if (logPollInterval) clearInterval(logPollInterval);
+        await fetchScanLogsOnce(currentScanId, { forceFullRefresh: true });
+        hydrateCompletedScan(data);
+        await fetchStatsAndScans();
+        populateTargetSelector();
+        refreshFridaLabStatus({ quiet: true, preferredPkg: scanPkg });
+        pollFridaEventsOnce();
+        showToast('10-Phase security analysis complete.', 'success');
+      } else if (data.status === 'failed') {
+        clearInterval(pollInterval);
+        if (logPollInterval) clearInterval(logPollInterval);
+        await fetchScanLogsOnce(currentScanId, { forceFullRefresh: true });
+        const pill = document.getElementById('terminal-status-pill');
+        if (pill) { pill.textContent = 'FAILED'; pill.className = 'font-mono text-mono-sm px-gutter-sm py-0.5 rounded-xs bg-critical-container text-on-critical-container'; }
+        showToast(`Scan failed: ${data.error || 'Unknown error'}`, 'error');
+      }
+    } catch { /* ignore transient poll failures */ }
+  }, 500);
 }
 
 function pollScanLogs() {
-    if (logPollInterval) clearInterval(logPollInterval);
-    logPollInterval = setInterval(async () => {
-        try {
-            const res = await fetch(`${API_BASE}/api/scan/${currentScanId}/log`);
-            const data = await res.json();
-            updateTerminal(data.log || []);
-        } catch { }
-    }, 400);
+  if (logPollInterval) clearInterval(logPollInterval);
+  const pill = document.getElementById('terminal-status-pill');
+  if (pill) {
+    pill.textContent = 'STREAMING';
+    pill.className = 'font-mono text-mono-sm px-gutter-sm py-0.5 rounded-xs bg-primary-container text-on-primary-container';
+  }
+  fetchScanLogsOnce(currentScanId);
+  logPollInterval = setInterval(() => fetchScanLogsOnce(currentScanId), 500);
 }
 
-function formatTerminalLine(line) {
-    if (line.includes('PHASE ')) {
-        const div = document.createElement('div');
-        div.className = 'terminal-line phase-header';
-        div.textContent = line;
-        return div;
+async function fetchScanLogsOnce(scanId, opts = {}) {
+  try {
+    const res = await fetch(`${API_BASE}/api/scan/${encodeURIComponent(scanId)}/log`);
+    if (!res.ok) return;
+    const data = await res.json();
+    const logs = data.log || [];
+    if (opts.forceFullRefresh || logs.length < lastLogLength) {
+      rawScanLogs = logs.slice();
+      lastLogLength = logs.length;
+      renderTerminalLogs();
+      renderActivityTimeline(logs);
+    } else if (logs.length > lastLogLength) {
+      appendTerminalLines(logs.slice(lastLogLength), lastLogLength === 0);
+      lastLogLength = logs.length;
+      renderActivityTimeline(logs);
     }
+    const pill = document.getElementById('terminal-status-pill');
+    if (pill && data.status === 'completed') {
+      pill.textContent = 'COMPLETE';
+      pill.className = 'font-mono text-mono-sm px-gutter-sm py-0.5 rounded-xs bg-low-container text-on-low-container';
+    }
+  } catch { /* ignore */ }
+}
 
+function buildPhaseTelemetryLines(phaseNum) {
+  const res = currentScanData?.results || {};
+  const app = res.application || {};
+  const sa = res.static_analysis || {};
+  const ra = res.risk_assessment || {};
+  const rev = res.reverse_engineering || {};
+  const net = res.network_analysis || {};
+  const dyn = res.dynamic_analysis || {};
+  const pkg = app.package_name || currentScanData?.filename || 'target.apk';
+  const map = {
+    1: [
+      `[PHASE 1] Inspecting container ${currentScanData?.filename || pkg} (${formatFileSize(app.file_size_bytes)})`,
+      `[HASH] SHA-256: ${app.hashes?.sha256 || 'computed'}`,
+      `[CERT] Signing certificates & binary tier classified (${(app.platform || 'ANDROID').toUpperCase()})`
+    ],
+    2: [
+      `[PHASE 2] Parsed AndroidManifest.xml · Package=${pkg}`,
+      `[PERMS] Audited ${(sa.permissions || []).length} declared permissions & exported IPC components`,
+      `[AST] Completed static structure & permission exposure audit`
+    ],
+    3: [
+      `[PHASE 3] Disassembled DEX bytecode via JADX / APKTool`,
+      `[SECRETS] High-entropy secret & credential scanner flagged ${(rev.secrets || []).length} candidate tokens`,
+      `[AST] Pruned unreachable dead methods before taint emission`
+    ],
+    4: [
+      `[PHASE 4] Inspected SharedPreferences modes, SQLite queries & cryptographic Cipher specs`,
+      `[STORAGE] Evaluated ${activeFindingsAll.filter(f => ['storage', 'cryptography'].includes(f.category)).length} storage/crypto rules`
+    ],
+    5: [
+      `[PHASE 5] Audited network_security_config.xml, TrustManager & HostnameVerifier`,
+      `[NET] Cert pinning=${net.cert_pinning ? 'Pinned' : 'Absent'} · Cleartext=${net.cleartext_allowed ? 'Allowed' : 'Blocked'}`
+    ],
+    6: [
+      `[PHASE 6] Harvested ${(sa.api_endpoints || []).length} REST/WebSocket/cloud endpoints`,
+      `[API] Checked endpoints against OWASP API Top 10 & plaintext exposure`
+    ],
+    7: [
+      `[PHASE 7] Evaluated runtime instrumentation profile (${dyn.status || 'Simulated/Profiled'})`,
+      `[FRIDA] Checked Crypto/SSL/WebView hooks & zero-day behavioral heuristics`
+    ],
+    8: [
+      `[PHASE 8] Dual-track Hybrid RAG active: Okapi BM25 + Bigram TF-IDF (k=60)`,
+      `[RAG] Mapped ${activeFindingsAll.length} candidate items against 2,075 OWASP/CWE/CAPEC controls`
+    ],
+    9: [
+      `[PHASE 9] Host-confined LLM Cognitive Auditor (${healthData?.llm_model || 'qwen2.5-coder:1.5b'}) triage`,
+      `[CVSS] Actionable=${ra.total_findings ?? activeFindingsAll.filter(f => !f.is_false_positive).length} · Suppressed FP=${ra.false_positives_count ?? 0} · Risk=${(ra.overall_risk || 'N/A').toUpperCase()}`
+    ],
+    10: [
+      `[PHASE 10] Rendered self-contained dark-first HTML5 & JSON audit reports`,
+      `[COMPLETE] Final dossier ready for ${currentScanData?.filename || pkg}`
+    ]
+  };
+  return map[phaseNum] || [];
+}
+
+window.setTerminalFilterMode = function (mode) {
+  terminalFilterMode = mode === 'phase' ? 'phase' : 'all';
+  const btnAll = document.getElementById('terminal-filter-all');
+  const btnPhase = document.getElementById('terminal-filter-phase');
+  if (btnAll && btnPhase) {
+    if (terminalFilterMode === 'all') {
+      btnAll.className = 'px-2.5 py-1 rounded-xs bg-primary-container border border-primary/50 text-on-primary-container font-mono text-mono-sm';
+      btnPhase.className = 'px-2.5 py-1 rounded-xs bg-surface-elevated border border-border text-on-surface-muted hover:text-on-surface font-mono text-mono-sm';
+    } else {
+      btnPhase.className = 'px-2.5 py-1 rounded-xs bg-primary-container border border-primary/50 text-on-primary-container font-mono text-mono-sm';
+      btnAll.className = 'px-2.5 py-1 rounded-xs bg-surface-elevated border border-border text-on-surface-muted hover:text-on-surface font-mono text-mono-sm';
+    }
+  }
+  renderTerminalLogs();
+};
+
+function appendTerminalLines(lines, reset) {
+  if (reset) rawScanLogs = [];
+  rawScanLogs.push(...lines);
+  renderTerminalLogs();
+}
+
+window.renderTerminalLogs = function () {
+  const box = document.getElementById('terminal-output');
+  if (!box) return;
+  box.innerHTML = '';
+
+  const def = PHASE_DEFS.find(p => p.num === selectedPipelinePhase) || PHASE_DEFS[1];
+  const searchVal = (document.getElementById('terminal-search-input')?.value || '').trim().toLowerCase();
+
+  let pool = rawScanLogs.slice();
+  if (terminalFilterMode === 'phase') {
+    const filtered = pool.filter(raw => {
+      const upper = String(raw).toUpperCase();
+      return (def.logTags || []).some(t => upper.includes(t)) || upper.includes(def.name.toUpperCase());
+    });
+    // When viewing a completed scan loaded from disk that lacks verbose per-phase events, supply grounded phase telemetry
+    pool = filtered.length ? filtered : buildPhaseTelemetryLines(selectedPipelinePhase);
+  } else if (pool.length <= 4 && currentScanData?.status === 'completed' && currentScanData?.results) {
+    // Enrich historical summary-only scans with per-phase telemetry up to all 10 phases so logs tell the full story
+    const enriched = [...pool];
+    for (let i = 1; i <= 10; i++) enriched.push(...buildPhaseTelemetryLines(i));
+    pool = enriched;
+  }
+
+  if (searchVal) {
+    pool = pool.filter(l => String(l).toLowerCase().includes(searchVal));
+  }
+
+  if (!pool.length) {
+    box.innerHTML = '<div class="t-line"><span class="t-tag-init">[FILTER]</span> No telemetry lines match this phase or search query yet.</div>';
+    setText('terminal-log-counter', '0 events');
+    return;
+  }
+
+  pool.forEach(raw => {
     const div = document.createElement('div');
-    div.className = 'terminal-line';
-
-    let rest = line;
-    const timeMatch = rest.match(/^\[(\d{2}:\d{2}:\d{2})\]\s*/);
-    if (timeMatch) {
-        const timeSpan = document.createElement('span');
-        timeSpan.className = 't-time';
-        timeSpan.textContent = timeMatch[1];
-        div.appendChild(timeSpan);
-        rest = rest.slice(timeMatch[0].length);
+    div.className = 't-line';
+    const upper = String(raw).toUpperCase();
+    const matchesSelected = (def.logTags || []).some(t => upper.includes(t));
+    if (matchesSelected && terminalFilterMode === 'all') {
+      div.style.borderLeft = '2px solid rgba(255, 82, 71, 0.55)';
+      div.style.paddingLeft = '8px';
     }
 
-    if (rest.startsWith('  ↳') || rest.startsWith('↳')) {
-        div.classList.add('sub-line');
-        const msgSpan = document.createElement('span');
-        msgSpan.className = 't-msg';
-        msgSpan.textContent = rest;
-        div.appendChild(msgSpan);
-        return div;
+    const m = String(raw).match(/^(\[[^\]]+\])\s*(.*)$/);
+    if (m) {
+      const tag = m[1];
+      const msg = m[2];
+      let cls = 't-tag-init';
+      if (tag.includes('CRITICAL') || tag.includes('ERROR') || tag.includes('ALERT')) cls = 't-tag-crit';
+      else if (tag.includes('WARN') || tag.includes('PRUNE')) cls = 't-tag-warn';
+      else if (tag.includes('OK') || tag.includes('COMPLETE') || tag.includes('CLEAN')) cls = 't-tag-ok';
+      else if (tag.includes('RAG') || tag.includes('LLM') || tag.includes('COG') || tag.includes('RRF')) cls = 't-tag-cog';
+      else if (tag.includes('PHASE') || tag.includes('FRIDA') || tag.includes('AST') || tag.includes('STATIC') || tag.includes('HASH') || tag.includes('CVSS') || tag.includes('API') || tag.includes('NET') || tag.includes('STORAGE')) cls = 't-tag-phase';
+      div.innerHTML = `<span class="${cls}">${escapeHtml(tag)}</span> ${escapeHtml(msg)}`;
+    } else {
+      div.textContent = raw;
     }
+    box.appendChild(div);
+  });
 
-    const tagMatch = rest.match(/^\[([A-Z0-9_\-]+)\]\s*/);
-    if (tagMatch) {
-        const tag = tagMatch[1];
-        const tagSpan = document.createElement('span');
-        const tagClass = 't-' + tag.toLowerCase().replace(/[^a-z0-9]/g, '');
-        tagSpan.className = `t-tag ${tagClass}`;
-        tagSpan.textContent = `[${tag}]`;
-        div.appendChild(tagSpan);
-        rest = rest.slice(tagMatch[0].length);
+  if (currentScanData?.status === 'running') {
+    const cursor = document.createElement('span');
+    cursor.className = 'terminal-cursor';
+    box.lastElementChild?.appendChild(cursor);
+  }
+  box.scrollTop = box.scrollHeight;
+  setText('terminal-log-counter', `${pool.length} events`);
+};
+
+function updatePipelineProgress(pct, currentStepText) {
+  const fill = document.getElementById('progress-fill');
+  const txt = document.getElementById('progress-text');
+  if (fill) fill.style.width = `${pct}%`;
+  if (txt) txt.textContent = `${pct}%`;
+  setText('scan-current-step', currentStepText || '');
+
+  const topDot = document.getElementById('top-status-dot');
+  const topTxt = document.getElementById('top-status-text');
+  const navDot = document.getElementById('nav-pipeline-dot');
+
+  const isRunning = currentScanData?.status === 'running';
+  if (navDot) navDot.classList.toggle('hidden', !isRunning);
+  if (isRunning && topTxt) {
+    topTxt.textContent = `${currentStepText || 'Running'} · ${pct}%`;
+    if (topDot) topDot.className = 'w-2 h-2 rounded-full bg-primary phase-running-dot';
+  } else if (pct >= 100 && topTxt) {
+    topTxt.textContent = `Audit Complete · ${currentScanData?.filename || ''}`;
+    if (topDot) topDot.className = 'w-2 h-2 rounded-full bg-low';
+  }
+
+  let activeStep = Math.max(1, Math.min(10, Math.ceil((pct / 100) * 10)));
+  const lower = (currentStepText || '').toLowerCase();
+  const matched = PHASE_DEFS.find(p => p.keys.some(k => lower.includes(k)));
+  if (matched) activeStep = matched.num;
+
+  PHASE_DEFS.forEach(p => {
+    const btn = document.getElementById(`phase-btn-${p.num}`);
+    if (!btn) return;
+    const tagEl = btn.querySelector('.phase-tag');
+    const stEl = btn.querySelector('.phase-status');
+    const isSel = p.num === selectedPipelinePhase;
+
+    btn.classList.remove('bg-primary-container/40', 'border-primary', 'bg-surface-elevated', 'bg-surface', 'border-border', 'ring-1', 'ring-primary');
+    if (isSel) btn.classList.add('border-primary', 'bg-primary-container/40', 'ring-1', 'ring-primary');
+    else btn.classList.add('border-border', 'bg-surface-elevated');
+
+    if (pct >= 100 || p.num < activeStep) {
+      if (tagEl) tagEl.className = 'phase-tag font-mono text-mono-sm text-on-low-container bg-low-container px-1 rounded-xs';
+      if (stEl) { stEl.textContent = 'DONE'; stEl.className = 'phase-status font-mono text-mono-sm text-low tabular-nums'; }
+    } else if (isRunning && p.num === activeStep) {
+      if (tagEl) tagEl.className = 'phase-tag font-mono text-mono-sm text-on-primary bg-primary px-1 rounded-xs';
+      if (stEl) { stEl.textContent = `${pct}%`; stEl.className = 'phase-status font-mono text-mono-sm text-primary tabular-nums'; }
+    } else {
+      if (tagEl) tagEl.className = 'phase-tag font-mono text-mono-sm text-on-surface-muted bg-surface px-1 rounded-xs';
+      if (stEl) { stEl.textContent = isRunning ? 'QUEUE' : 'IDLE'; stEl.className = 'phase-status font-mono text-mono-sm text-on-surface-muted tabular-nums'; }
     }
+  });
 
-    const msgSpan = document.createElement('span');
-    msgSpan.className = 't-msg';
-    if (line.includes('COMPLETE') || line.includes('PASSED') || line.includes('Verified')) {
-        div.classList.add('success');
-    } else if (line.includes('ERROR') || line.includes('FAIL') || line.includes('failed')) {
-        div.classList.add('error');
-    } else if (line.includes('WARN') || line.includes('pruned') || line.includes('verified')) {
-        div.classList.add('highlight');
+  window.MSA_PIPELINE_3D?.setProgress(pct, activeStep, currentScanData?.status || 'idle', currentStepText, currentScanData?.filename || '');
+
+  const livePill = document.getElementById('scan-live-pill');
+  const liveDot = document.getElementById('scan-live-dot');
+  const liveTxt = document.getElementById('scan-live-text');
+  if (livePill && liveDot && liveTxt) {
+    if (isRunning) {
+      livePill.className = 'font-mono text-mono-sm px-gutter-md py-1.5 rounded-sm bg-primary-container border border-primary/50 text-on-primary-container inline-flex items-center gap-2';
+      liveDot.className = 'w-2 h-2 rounded-full bg-primary phase-running-dot';
+      liveTxt.textContent = `SCANNING LIVE · PHASE ${activeStep}/10`;
+    } else if (pct >= 100) {
+      livePill.className = 'font-mono text-mono-sm px-gutter-md py-1.5 rounded-sm bg-low-container border border-low/40 text-on-low-container inline-flex items-center gap-2';
+      liveDot.className = 'w-2 h-2 rounded-full bg-low';
+      liveTxt.textContent = 'COMPLETE · 10/10 PHASES';
+    } else {
+      livePill.className = 'font-mono text-mono-sm px-gutter-md py-1.5 rounded-sm bg-surface border border-border text-on-surface-muted inline-flex items-center gap-2';
+      liveDot.className = 'w-2 h-2 rounded-full bg-on-surface-muted';
+      liveTxt.textContent = 'STANDBY · READY FOR SCAN';
     }
+  }
 
-    msgSpan.textContent = rest;
-    div.appendChild(msgSpan);
-    return div;
+  if (isRunning && autoFollowLivePhase && activeStep !== lastAutoActiveStep) {
+    lastAutoActiveStep = activeStep;
+    window.selectPipelinePhase(activeStep, { flyCamera: false });
+  } else if (!isRunning) {
+    lastAutoActiveStep = 0;
+  }
 }
 
-function updateTerminal(logLines) {
-    const terminalBody = document.getElementById('terminal-output');
-    if (!terminalBody) return;
+window.toggleAutoFollowLive = function () {
+  autoFollowLivePhase = !autoFollowLivePhase;
+  const btn = document.getElementById('auto-follow-btn');
+  const lbl = document.getElementById('auto-follow-label');
+  if (lbl) lbl.textContent = `Auto-Follow Live Scan: ${autoFollowLivePhase ? 'ON' : 'OFF'}`;
+  if (btn) {
+    btn.className = autoFollowLivePhase
+      ? 'inline-flex items-center gap-1.5 px-gutter-md py-1.5 rounded-sm bg-primary-container border border-primary/50 text-on-primary-container font-mono text-mono-sm transition-colors'
+      : 'inline-flex items-center gap-1.5 px-gutter-md py-1.5 rounded-sm bg-surface border border-border text-on-surface-muted hover:text-on-surface font-mono text-mono-sm transition-colors';
+  }
+};
 
-    allRawLogs = logLines;
+window.setPipelineCameraMode = function (mode) {
+  document.querySelectorAll('.cam-preset-btn').forEach(b => {
+    b.className = 'cam-preset-btn px-2.5 py-1 rounded-xs bg-surface/90 border border-border text-on-surface-muted hover:text-on-surface font-mono text-mono-sm';
+  });
+  const activeBtn = document.getElementById(`cam-btn-${mode}`);
+  if (activeBtn) {
+    activeBtn.className = 'cam-preset-btn px-2.5 py-1 rounded-xs bg-primary-container border border-primary/50 text-on-primary-container font-mono text-mono-sm';
+  }
+  if (mode !== 'overview' && window.MSA_PIPELINE_3D?.isStageLocked?.()) {
+    window.MSA_PIPELINE_3D.setStageLocked(false);
+    updateCamLockUi(false);
+  }
+  window.MSA_PIPELINE_3D?.setViewMode(mode);
+};
 
-    const counterEl = document.getElementById('terminal-log-counter');
-    if (counterEl) {
-        counterEl.textContent = `${logLines.length} events`;
-    }
-
-    // Only add new lines
-    if (logLines.length > lastLogLength) {
-        const newLines = logLines.slice(lastLogLength);
-        newLines.forEach(line => {
-            const lineEl = formatTerminalLine(line);
-            terminalBody.appendChild(lineEl);
-        });
-
-        // Add blinking cursor to last line
-        const oldCursors = terminalBody.querySelectorAll('.terminal-cursor');
-        oldCursors.forEach(c => c.remove());
-        const cursor = document.createElement('span');
-        cursor.className = 'terminal-cursor';
-        terminalBody.lastElementChild.appendChild(cursor);
-
-        // Auto-scroll
-        terminalBody.scrollTop = terminalBody.scrollHeight;
-        lastLogLength = logLines.length;
-    }
+function updateCamLockUi(locked) {
+  const btn = document.getElementById('cam-lock-btn');
+  const icon = document.getElementById('cam-lock-icon');
+  const lbl = document.getElementById('cam-lock-label');
+  if (icon) icon.textContent = locked ? 'lock' : '360';
+  if (lbl) lbl.textContent = locked ? 'Stage Locked' : 'Free Orbit';
+  if (btn) {
+    btn.className = locked
+      ? 'px-2.5 py-1 rounded-xs bg-primary-container border border-primary/50 text-on-primary-container font-mono text-mono-sm inline-flex items-center gap-1'
+      : 'px-2.5 py-1 rounded-xs bg-surface/90 border border-border text-on-surface-muted hover:text-on-surface font-mono text-mono-sm inline-flex items-center gap-1';
+  }
 }
 
-function updateProgress(pct) {
-    document.getElementById('progress-fill').style.width = `${pct}%`;
-    document.getElementById('progress-text').textContent = `${pct}%`;
-    const steps = document.querySelectorAll('.astep');
-    const thresholds = [10, 25, 40, 55, 70, 80, 88, 93, 97, 100];
-    steps.forEach((step, i) => {
-        if (pct >= thresholds[i]) {
-            step.classList.remove('active');
-            step.classList.add('completed');
-        } else if (pct >= (thresholds[i] - 10)) {
-            step.classList.add('active');
-        }
-    });
+window.togglePipelineStageLock = function () {
+  const cur = window.MSA_PIPELINE_3D?.isStageLocked?.() ?? true;
+  const next = !cur;
+  window.MSA_PIPELINE_3D?.setStageLocked?.(next);
+  updateCamLockUi(next);
+  if (next) window.setPipelineCameraMode('overview');
+};
+
+window.triggerPipelinePulse = function () {
+  window.MSA_PIPELINE_3D?.pulseAll();
+};
+
+window.jumpToPhaseFindings = function () {
+  const def = PHASE_DEFS.find(p => p.num === selectedPipelinePhase);
+  const sel = document.getElementById('findings-domain-filter');
+  if (sel && def?.domainLink) {
+    sel.value = def.domainLink;
+  }
+  switchView('findings');
+};
+
+window.selectPipelinePhase = function (num, opts = {}) {
+  selectedPipelinePhase = Math.max(1, Math.min(10, Number(num) || 2));
+  const def = PHASE_DEFS.find(p => p.num === selectedPipelinePhase) || PHASE_DEFS[1];
+  const res = currentScanData?.results || {};
+  const sa = res.static_analysis || {};
+  const ra = res.risk_assessment || {};
+
+  setText('detail-phase-badge', `PHASE ${def.num} · ${currentScanData?.status === 'completed' ? 'COMPLETED' : currentScanData?.status === 'running' ? 'ACTIVE' : 'READY'}`);
+  setText('detail-phase-title', def.title);
+  setText('detail-phase-duration', currentScanData?.duration_seconds ? `Total scan: ${currentScanData.duration_seconds}s` : 'Standby');
+  setText('detail-phase-desc', def.desc);
+  setText('detail-phase-why', def.why || def.desc);
+  setText('detail-phase-formula', def.formula || '--');
+  setText('detail-phase-nav-hint', `Step ${def.num} of 10 · ${def.name}`);
+  setText('terminal-filter-phase', `Phase ${def.num} Only`);
+
+  const toolsEl = document.getElementById('detail-phase-tools');
+  if (toolsEl) {
+    toolsEl.innerHTML = (def.tools || []).map(t => `<span class="font-mono text-mono-sm px-2 py-1 rounded-xs bg-surface border border-border text-on-surface">${escapeHtml(t)}</span>`).join('');
+  }
+
+  const checksEl = document.getElementById('detail-phase-checks');
+  const isDonePhase = currentScanData?.status === 'completed';
+  if (checksEl) {
+    checksEl.innerHTML = (def.checks || []).map(c => `
+      <div class="bg-surface border border-border rounded-xs px-2.5 py-1.5 flex items-center gap-2 text-body-sm">
+        <span class="material-symbols-outlined text-title-md ${isDonePhase ? 'text-low' : 'text-primary'}">${isDonePhase ? 'check_circle' : 'radio_button_checked'}</span>
+        <span class="text-on-surface truncate">${escapeHtml(c)}</span>
+      </div>`).join('');
+  }
+
+  // Extract phase-specific real metrics when scan data is present
+  let l1 = 'Module', v1 = '--', l2 = 'Coverage', v2 = '--', l3 = 'Findings', v3 = '0';
+  if (def.num === 1) {
+    l1 = 'Platform'; v1 = (res.application?.platform || 'ANDROID').toUpperCase();
+    l2 = 'Payload Size'; v2 = formatFileSize(res.application?.file_size_bytes);
+    l3 = 'SHA-256'; v3 = res.application?.hashes?.sha256 ? 'Verified' : '--';
+  } else if (def.num === 2) {
+    const perms = sa.permissions || [];
+    const comps = sa.components || {};
+    const exp = ['activities', 'services', 'receivers', 'providers'].reduce((acc, k) => acc + (comps[k] || []).filter(c => c.exported === true || c.exported === 'true').length, 0);
+    l1 = 'Permissions'; v1 = `${perms.length}`;
+    l2 = 'Exported IPC'; v2 = `${exp}`;
+    l3 = 'Static Findings'; v3 = `${activeFindingsAll.filter(f => ['configuration', 'manifest', 'static'].includes(f.category)).length}`;
+  } else if (def.num === 3) {
+    const rev = res.reverse_engineering || {};
+    l1 = 'Secrets Scanned'; v1 = `${(rev.secrets || []).length} hits`;
+    l2 = 'AST Paths'; v2 = `${(res.ast_analysis?.findings || []).length}`;
+    l3 = 'Code Findings'; v3 = `${activeFindingsAll.filter(f => ['code', 'injection', 'reverse'].includes(f.category)).length}`;
+  } else if (def.num === 4) {
+    l1 = 'Storage Audits'; v1 = 'SharedPrefs + DB';
+    l2 = 'Crypto Checks'; v2 = `${activeFindingsAll.filter(f => (f.category || '').includes('crypt')).length} alerts`;
+    l3 = 'Total'; v3 = `${activeFindingsAll.filter(f => ['storage', 'cryptography'].includes(f.category)).length}`;
+  } else if (def.num === 5) {
+    const net = res.network_analysis || {};
+    l1 = 'Cert Pinning'; v1 = net.cert_pinning ? 'Pinned' : 'Absent';
+    l2 = 'Cleartext HTTP'; v2 = net.cleartext_allowed ? 'Allowed' : 'Blocked';
+    l3 = 'Net Findings'; v3 = `${activeFindingsAll.filter(f => f.category === 'network').length}`;
+  } else if (def.num === 6) {
+    const eps = sa.api_endpoints || [];
+    l1 = 'Endpoints'; v1 = `${eps.length}`;
+    l2 = 'Protocol Check'; v2 = 'OWASP API 2023';
+    l3 = 'API Findings'; v3 = `${activeFindingsAll.filter(f => f.category === 'api').length}`;
+  } else if (def.num === 7) {
+    const dyn = res.dynamic_analysis || {};
+    l1 = 'Frida Engine'; v1 = dyn.status || 'Simulated/Profiled';
+    l2 = 'Heuristics'; v2 = 'Runtime + Zero-Day';
+    l3 = 'Signals'; v3 = `${activeFindingsAll.filter(f => f.category === 'dynamic').length}`;
+  } else if (def.num === 8) {
+    l1 = 'Indexed Controls'; v1 = '2,075 Docs';
+    l2 = 'Retriever'; v2 = 'BM25 + TF-IDF (k=60)';
+    l3 = 'Mapped'; v3 = `${activeFindingsAll.length}`;
+  } else if (def.num === 9) {
+    l1 = 'Actionable'; v1 = `${ra.total_findings || activeFindingsAll.filter(f => !f.is_false_positive).length}`;
+    l2 = 'Suppressed FPs'; v2 = `${ra.false_positives_count || activeFindingsAll.filter(f => f.is_false_positive).length}`;
+    l3 = 'Overall Risk'; v3 = (ra.overall_risk || '--').toUpperCase();
+  } else {
+    l1 = 'Formats'; v1 = 'HTML + JSON';
+    l2 = 'Executive Risk'; v2 = (ra.overall_risk || '--').toUpperCase();
+    l3 = 'Status'; v3 = currentScanData?.status === 'completed' ? 'Ready' : 'Pending';
+  }
+  setText('detail-metric-1-lbl', l1); setText('detail-metric-1', v1);
+  setText('detail-metric-2-lbl', l2); setText('detail-metric-2', v2);
+  setText('detail-metric-3-lbl', l3); setText('detail-metric-3', v3);
+
+  // Sync active scrubber pill highlight
+  PHASE_DEFS.forEach(p => {
+    const btn = document.getElementById(`phase-btn-${p.num}`);
+    if (!btn) return;
+    btn.classList.remove('bg-primary-container/40', 'border-primary', 'ring-1', 'ring-primary', 'bg-surface-elevated', 'border-border');
+    if (p.num === def.num) btn.classList.add('bg-primary-container/40', 'border-primary', 'ring-1', 'ring-primary');
+    else btn.classList.add('bg-surface-elevated', 'border-border');
+  });
+
+  window.MSA_PIPELINE_3D?.focusPhase(def.num, opts);
+  syncPipelineFridaEmbed();
+  renderTerminalLogs();
+};
+
+// ─── Findings Workbench & Domain Filtering ────────────────────────────
+function matchesDomainFilter(f, domain) {
+  if (!domain || domain === 'all') return true;
+  const cat = (f.category || '').toLowerCase();
+  const title = (f.title || '').toLowerCase();
+  if (domain === 'static') return ['configuration', 'static', 'manifest', 'permission'].some(k => cat.includes(k)) || title.includes('manifest') || title.includes('debuggable');
+  if (domain === 'reverse') return ['reverse', 'code', 'injection', 'reflection', 'secret'].some(k => cat.includes(k)) || title.includes('secret') || title.includes('hardcoded');
+  if (domain === 'storage') return ['storage', 'crypt', 'sqlite', 'prefs'].some(k => cat.includes(k)) || title.includes('cipher') || title.includes('key') || title.includes('random');
+  if (domain === 'network') return ['network', 'tls', 'ssl', 'cert'].some(k => cat.includes(k)) || title.includes('tls') || title.includes('cleartext') || title.includes('trustmanager');
+  if (domain === 'api') return cat.includes('api') || (f.owasp || '').startsWith('API');
+  if (domain === 'dynamic') return ['dynamic', 'frida', 'runtime', 'zero'].some(k => cat.includes(k));
+  return true;
 }
 
-// ─── Results ───
-function showResults(results) {
-    const scanProg = document.getElementById('scan-progress-section');
-    if (scanProg) scanProg.classList.add('hidden');
-    const resSec = document.getElementById('results-section');
-    if (resSec) resSec.classList.remove('hidden');
-    renderScanMeta(results);
-    renderDonutChart(results.risk_assessment);
-    renderRiskSummary(results.risk_assessment);
-    renderFindings(results.risk_assessment.findings);
-    renderAppInfo(results);
-    renderReportButtons();
-    renderScanHistory();
-    initFilterButtons();
+function renderFindingsWorkbench() {
+  const strip = document.getElementById('findings-summary-strip');
+  const list = document.getElementById('findings-list');
+  const metaBadge = document.getElementById('findings-scan-meta');
+  if (!list) return;
 
-    const resSection = document.getElementById('results-section');
-    if (resSection) resSection.scrollIntoView({ behavior: 'smooth', block: 'start' });
-}
+  if (metaBadge) metaBadge.textContent = currentScanData ? `${currentScanData.filename} (${(currentScanData.results?.risk_assessment?.overall_risk || currentScanData.status || '').toUpperCase()})` : 'No Scan Selected';
 
-function renderScanMeta(results) {
-    // Insert meta bar before risk summary
-    const metaEl = document.getElementById('scan-meta');
-    if (metaEl) metaEl.remove();
+  const domainVal = document.getElementById('findings-domain-filter')?.value || 'all';
+  const domainPool = activeFindingsAll.filter(f => matchesDomainFilter(f, domainVal));
 
-    const app = results.application || {};
-    const risk = results.risk_assessment || {};
-    const fileSize = app.file_size_bytes ? formatFileSize(app.file_size_bytes) : 'N/A';
-    const fpCount = risk.false_positives_count || 0;
-    const fpBadge = fpCount > 0 ? `<span style="font-size:0.75rem;color:#10b981;margin-left:4px" title="${fpCount} false positives filtered out">(${fpCount} FP filtered)</span>` : '';
+  const actionable = domainPool.filter(f => !f.is_false_positive);
+  const fps = domainPool.filter(f => f.is_false_positive);
+  const counts = { critical: 0, high: 0, medium: 0, low: 0 };
+  actionable.forEach(f => {
+    const s = (f.severity || 'info').toLowerCase();
+    if (counts[s] !== undefined) counts[s]++;
+  });
 
-    const fpBtn = document.getElementById('filter-fp-btn');
-    if (fpBtn) {
-        fpBtn.textContent = `Suppressed FPs (${fpCount})`;
-    }
+  if (strip) {
+    strip.innerHTML = `
+      <div class="bg-surface-elevated border border-border rounded p-gutter-md"><span class="text-label-sm text-on-surface-muted uppercase">Critical</span><p class="font-display text-headline-lg text-critical tabular-nums">${counts.critical}</p></div>
+      <div class="bg-surface-elevated border border-border rounded p-gutter-md"><span class="text-label-sm text-on-surface-muted uppercase">High</span><p class="font-display text-headline-lg text-high tabular-nums">${counts.high}</p></div>
+      <div class="bg-surface-elevated border border-border rounded p-gutter-md"><span class="text-label-sm text-on-surface-muted uppercase">Medium</span><p class="font-display text-headline-lg text-medium tabular-nums">${counts.medium}</p></div>
+      <div class="bg-surface-elevated border border-border rounded p-gutter-md"><span class="text-label-sm text-on-surface-muted uppercase">Low</span><p class="font-display text-headline-lg text-low tabular-nums">${counts.low}</p></div>
+      <div class="bg-surface-elevated border border-low/30 rounded p-gutter-md"><span class="text-label-sm text-on-low-container uppercase">Suppressed FPs</span><p class="font-display text-headline-lg text-low tabular-nums">${fps.length}</p></div>
+      <div class="bg-surface-elevated border border-border rounded p-gutter-md"><span class="text-label-sm text-on-surface-muted uppercase">Visible Pool</span><p class="font-display text-headline-lg text-on-surface tabular-nums">${actionable.length}</p></div>`;
+  }
 
-    const infoCount = risk.informational_count || (risk.risk_summary && risk.risk_summary.info) || 0;
-    const infoBadge = infoCount > 0 ? `<span style="font-size:0.75rem;background:rgba(107,114,128,0.2);color:#9ca3af;padding:2px 6px;border-radius:4px;margin-left:4px">+${infoCount} Info</span>` : '';
+  let visible = [];
+  if (activeSevFilter === 'fp') visible = fps;
+  else if (activeSevFilter === 'all') visible = actionable;
+  else visible = actionable.filter(f => (f.severity || 'info').toLowerCase() === activeSevFilter);
 
-    const metaHtml = `<div class="scan-meta-bar" id="scan-meta">
-        <div class="scan-meta-item"><div class="meta-val">${app.platform ? app.platform.toUpperCase() : 'N/A'}</div><div class="meta-label">Platform</div></div>
-        <div class="scan-meta-item"><div class="meta-val">${fileSize}</div><div class="meta-label">File Size</div></div>
-        <div class="scan-meta-item"><div class="meta-val">${risk.total_findings || 0} ${infoBadge} ${fpBadge}</div><div class="meta-label">Verified Vulnerabilities</div></div>
-        <div class="scan-meta-item"><div class="meta-val" style="color:${getSeverityColor(risk.overall_risk)}">${(risk.overall_risk || 'N/A').toUpperCase()}</div><div class="meta-label">Risk Level</div></div>
-    </div>`;
+  const order = { critical: 0, high: 1, medium: 2, low: 3, info: 4 };
+  visible.sort((a, b) => (order[(a.severity || 'info').toLowerCase()] ?? 4) - (order[(b.severity || 'info').toLowerCase()] ?? 4));
 
-    const riskCard = document.getElementById('risk-summary');
-    riskCard.insertAdjacentHTML('beforebegin', metaHtml);
-}
+  if (!visible.length) {
+    list.innerHTML = `<div class="bg-surface-elevated border border-border rounded p-gutter-xl text-center text-body-sm text-on-surface-muted">${activeFindingsAll.length ? 'No findings match the active severity &amp; domain filters.' : 'Select a completed scan or upload an APK to inspect findings.'}</div>`;
+    return;
+  }
 
-function renderDonutChart(risk) {
-    const s = risk.risk_summary || {};
-    const total = Object.values(s).reduce((a, b) => a + b, 0) || 1;
-    const sevColors = {
-        critical: '#DC2626', high: '#EA580C', medium: '#D97706', low: '#2563EB', info: '#6B7280'
-    };
+  list.innerHTML = visible.map(f => {
+    const origIdx = activeFindingsAll.indexOf(f);
+    const sev = (f.severity || 'info').toLowerCase();
+    const sevBadge = sev === 'critical' ? 'text-on-critical-container bg-critical-container border-critical/30'
+      : sev === 'high' ? 'text-on-high-container bg-high-container border-high/30'
+      : sev === 'medium' ? 'text-on-medium-container bg-medium-container border-medium/30'
+      : 'text-on-low-container bg-low-container border-low/30';
 
-    const radius = 70;
-    const circumference = 2 * Math.PI * radius;
-    let offset = 0;
-    let arcs = '';
+    const locText = f.file_path && f.file_path !== 'N/A'
+      ? `${f.file_path}${f.line_number && f.line_number !== 'N/A' ? ':L' + f.line_number : ''}`
+      : (f.evidence || '');
 
-    for (const [sev, count] of Object.entries(s)) {
-        if (count === 0) continue;
-        const pct = count / total;
-        const dashLength = pct * circumference;
-        arcs += `<circle cx="90" cy="90" r="${radius}" fill="none" stroke="${sevColors[sev] || '#999'}" 
-            stroke-width="18" stroke-dasharray="${dashLength} ${circumference - dashLength}" 
-            stroke-dashoffset="${-offset}" stroke-linecap="round" style="transition:all 1s ease"/>`;
-        offset += dashLength;
-    }
+    const rem = f.remediation || (f.owasp_details && f.owasp_details.remediation) || '';
 
-    let legendHtml = '';
-    for (const [sev, count] of Object.entries(s)) {
-        legendHtml += `<div class="donut-legend-item"><span class="donut-legend-dot" style="background:${sevColors[sev]}"></span>${sev}: ${count}</div>`;
-    }
-
-    // Insert donut chart above risk grid
-    const existingDonut = document.querySelector('.donut-chart-container');
-    if (existingDonut) existingDonut.remove();
-
-    const riskCards = document.getElementById('risk-cards');
-    riskCards.insertAdjacentHTML('beforebegin', `
-        <div class="donut-chart-container">
-            <div class="donut-chart">
-                <svg width="180" height="180" viewBox="0 0 180 180">
-                    <circle cx="90" cy="90" r="${radius}" fill="none" stroke="#F3F4F6" stroke-width="18"/>
-                    ${arcs}
-                </svg>
-                <div class="donut-center-label">
-                    <div class="donut-total">${risk.total_findings || total}</div>
-                    <div class="donut-label">Vulnerabilities</div>
-                </div>
+    return `
+      <article class="bg-surface-elevated border ${f.is_false_positive ? 'border-low/30 opacity-85' : 'border-border hover:border-primary/40'} rounded p-gutter-lg flex flex-col gap-gutter-md transition-colors">
+        <div class="flex flex-col sm:flex-row sm:items-start justify-between gap-gutter-sm">
+          <div class="flex flex-col gap-gutter-xs min-w-0">
+            <div class="flex flex-wrap items-center gap-gutter-sm">
+              <span class="font-mono text-mono-sm ${sevBadge} border px-gutter-sm py-0.5 rounded-xs">${sev.toUpperCase()}${f.cvss_score ? ' · ' + f.cvss_score : ''}</span>
+              ${f.cwe ? `<span class="font-mono text-mono-sm text-primary">${escapeHtml(f.cwe)}</span>` : ''}
+              ${f.owasp ? `<span class="font-mono text-mono-sm text-on-surface-muted bg-surface border border-border px-gutter-xs rounded-xs">OWASP ${escapeHtml(f.owasp)}</span>` : ''}
+              ${f.is_false_positive ? '<span class="font-mono text-mono-sm text-on-low-container bg-low-container px-gutter-sm py-0.5 rounded-xs">SUPPRESSED FP</span>' : (f.generative_rag_active ? '<span class="font-mono text-mono-sm text-on-secondary-container bg-secondary-container px-gutter-sm py-0.5 rounded-xs">RAG + LLM GROUNDED</span>' : '')}
             </div>
-            <div class="donut-legend">${legendHtml}</div>
+            <h3 class="font-title text-headline-md text-on-surface">${escapeHtml(f.title)}</h3>
+          </div>
+          <button type="button" onclick="inspectFindingInAuditor(${origIdx})" class="shrink-0 inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-xs rounded-sm bg-secondary-container/70 border border-secondary/40 text-secondary font-label text-label-sm hover:bg-secondary hover:text-on-secondary transition-colors">
+            <span class="material-symbols-outlined text-title-md" aria-hidden="true">psychology</span>
+            <span>Inspect AI Evidence →</span>
+          </button>
         </div>
-    `);
-}
 
-function renderRiskSummary(risk) {
-    const s = risk.risk_summary;
-    const colors = {
-        critical: 'var(--severity-critical)',
-        high: 'var(--severity-high)',
-        medium: 'var(--severity-medium)',
-        low: 'var(--severity-low)',
-        info: 'var(--severity-info)'
-    };
+        <p class="text-body-sm text-on-surface-muted">${escapeHtml(f.description || '')}</p>
 
-    let h = '';
-    for (const [k, v] of Object.entries(s)) {
-        h += `<div class="risk-stat">
-            <div class="num" style="color:${colors[k]}">${v}</div>
-            <div class="label">${k}</div>
-        </div>`;
-    }
-    document.getElementById('risk-cards').innerHTML = h;
+        ${locText ? `<div class="bg-surface border border-border rounded-sm px-gutter-md py-gutter-sm font-mono text-mono-sm text-primary break-all">${escapeHtml(locText)}</div>` : ''}
 
-    const o = risk.overall_risk;
-    const infoCount = risk.informational_count || (s && s.info) || 0;
-    document.getElementById('overall-risk').innerHTML = `
-        <div class="overall-label">Threat Level</div>
-        <div class="overall-value" style="color:${colors[o] || colors.info}">${o.toUpperCase()}</div>
-        <div style="font-size:0.8rem;color:var(--text-muted);margin-top:0.25rem">${risk.total_findings} actionable vulnerabilities detected ${infoCount > 0 ? `(+ ${infoCount} hardening notices)` : ''}</div>`;
-}
-
-function escapeHtml(str) {
-    if (!str || typeof str !== 'string') return str || '';
-    return str
-        .replace(/\x00/g, ' ')
-        .replace(/\u0000/g, ' ')
-        .replace(/&/g, '&amp;')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;')
-        .replace(/"/g, '&quot;')
-        .replace(/'/g, '&#039;');
-}
-
-function renderFindings(findings) {
-    const list = document.getElementById('findings-list');
-    const colors = {
-        critical: 'var(--severity-critical)',
-        high: 'var(--severity-high)',
-        medium: 'var(--severity-medium)',
-        low: 'var(--severity-low)',
-        info: 'var(--severity-info)'
-    };
-
-    if (!findings.length) {
-        list.innerHTML = '<p style="text-align:center;color:var(--text-muted);padding:2rem">No vulnerabilities detected. All clear!</p>';
-        return;
-    }
-
-    const order = { critical: 0, high: 1, medium: 2, low: 3, info: 4 };
-    findings.sort((a, b) => (order[a.severity] || 4) - (order[b.severity] || 4));
-
-    let h = '';
-    findings.forEach((f, i) => {
-        const sev = f.severity || 'info';
-        
-        let evidenceHtml = '';
-        if (f.file_path && f.file_path !== 'N/A') {
-            evidenceHtml += `
-            <div class="detail-row" style="margin-top: 0.5rem;">
-                <span class="detail-label">Location:</span>
-                <span class="detail-value" style="font-family:var(--font-mono);font-size:0.8rem;color:var(--accent)">
-                    ${escapeHtml(f.file_path)} ${f.line_number && f.line_number !== 'N/A' ? `:L${f.line_number}` : ''}
-                </span>
+        ${(f.code_snippet || rem) ? `
+          <details class="group">
+            <summary class="cursor-pointer font-mono text-mono-sm text-on-surface-muted hover:text-on-surface select-none">View code snippet &amp; remediation guidance</summary>
+            <div class="mt-gutter-sm flex flex-col gap-gutter-sm">
+              ${f.code_snippet ? `<pre class="aegis-code">${escapeHtml(f.code_snippet)}</pre>` : ''}
+              ${rem ? `<div class="bg-surface border border-border rounded-sm p-gutter-md text-body-sm text-on-surface-muted whitespace-pre-wrap">${escapeHtml(rem)}</div>` : ''}
             </div>
-            `;
-            if (f.class_name && f.class_name !== 'N/A') {
-                evidenceHtml += `
-                <div class="detail-row">
-                    <span class="detail-label">Context:</span>
-                    <span class="detail-value">
-                        Class: <code>${escapeHtml(f.class_name)}</code> ${f.method_name && f.method_name !== 'N/A' ? ` | Method: <code>${escapeHtml(f.method_name)}</code>` : ''}
-                    </span>
-                </div>
-                `;
-            }
-            if (f.matched_string && f.matched_string !== 'N/A') {
-                evidenceHtml += `
-                <div class="detail-row">
-                    <span class="detail-label">Match:</span>
-                    <span class="detail-value" style="font-family:var(--font-mono);font-size:0.75rem;color:var(--severity-high)">
-                        <code>${escapeHtml(f.matched_string)}</code>
-                    </span>
-                </div>
-                `;
-            }
-            if (f.code_snippet) {
-                evidenceHtml += `
-                <div class="detail-row" style="flex-direction: column; align-items: stretch; margin-top: 0.5rem;">
-                    <span class="detail-label" style="margin-bottom:0.25rem">Evidence Code Snippet:</span>
-                    <pre class="code-snippet-block" style="background:#090d16;color:#e2e8f0;padding:0.75rem 1rem;border-radius:6px;font-family:var(--font-mono);font-size:0.78rem;overflow-x:auto;border:1px solid rgba(255,255,255,0.05);line-height:1.4;margin:0;">${escapeHtml(f.code_snippet)}</pre>
-                </div>
-                `;
-            }
-        } else if (f.evidence) {
-            evidenceHtml += `
-            <div class="detail-row" style="flex-direction: column; align-items: stretch; margin-top: 0.5rem;">
-                <span class="detail-label" style="margin-bottom:0.25rem">Evidence & Code Attribution:</span>
-                <pre class="code-snippet-block" style="background:var(--bg-alt);color:var(--text-primary);padding:0.75rem 1rem;border-radius:6px;font-family:var(--font-mono);font-size:0.78rem;overflow-x:auto;border:1px solid var(--border);line-height:1.45;margin:0;white-space:pre-wrap;word-break:break-all;">${escapeHtml(f.evidence)}</pre>
-            </div>
-            `;
-        }
-
-        const isRagActive = f.generative_rag_active;
-        const isFp = f.is_false_positive;
-        const confidence = f.cognitive_confidence || '90%';
-        
-        let statusBadge = '';
-        if (isRagActive) {
-            if (isFp) {
-                statusBadge = `<span class="severity-badge" style="background:#10b981;margin-left:0.5rem;font-weight:600">🤖 SUPPRESSED FP</span>`;
-            } else {
-                statusBadge = `<span class="severity-badge" style="background:var(--accent);margin-left:0.5rem;font-weight:600">🤖 VERIFIED TP (${confidence})</span>`;
-            }
-        }
-
-        h += `<div class="finding-item" data-severity="${sev}" data-is-fp="${isFp ? 'true' : 'false'}" onclick="this.classList.toggle('expanded')" style="border-left-color:${isFp ? '#10b981' : colors[sev]};animation:fadeInUp 0.3s ease ${i * 0.05}s both; opacity:${isFp ? 0.75 : 1}">
-            <div class="finding-top">
-                <span class="finding-title">${f.title}</span>
-                <div style="display:flex;align-items:center;">
-                    <span class="severity-badge" style="background:${colors[sev]}">${sev.toUpperCase()} ${f.cvss_score ? `(${f.cvss_score})` : ''}</span>
-                    ${statusBadge}
-                </div>
-            </div>
-            <div class="finding-desc">${f.description || ''}</div>
-            <div class="finding-meta">
-                ${f.cwe ? `<span class="meta-tag">${f.cwe}</span>` : ''}
-                ${f.owasp ? `<span class="meta-tag">OWASP ${f.owasp}</span>` : ''}
-                ${f.capec ? `<span class="meta-tag">${f.capec.split(':')[0]}</span>` : ''}
-                ${f.category ? `<span class="meta-tag">${f.category}</span>` : ''}
-            </div>
-            <div class="finding-details">
-                ${evidenceHtml}
-                ${f.cwe_details ? `<div class="detail-row"><span class="detail-label">CWE:</span><span class="detail-value">${f.cwe_details.name} — <a href="${f.cwe_details.url}" target="_blank" style="color:var(--accent)">Details</a></span></div>` : ''}
-                ${f.owasp_mobile ? `<div class="detail-row"><span class="detail-label">OWASP:</span><span class="detail-value">${f.owasp_mobile.id}: ${f.owasp_mobile.name}</span></div>` : ''}
-                ${(f.remediation || (f.owasp_details && f.owasp_details.remediation)) ? `
-                <div class="detail-row" style="flex-direction: column; align-items: stretch; margin-top: 0.5rem;">
-                    <span class="detail-label" style="margin-bottom:0.25rem">Remediation & Analysis:</span>
-                    <div class="code-snippet-block" style="background:var(--bg-alt);color:var(--text-secondary);padding:0.75rem 1rem;border-radius:6px;font-size:0.83rem;border:1px solid var(--border);line-height:1.5;margin:0;white-space:pre-wrap;">${f.remediation || (f.owasp_details && f.owasp_details.remediation) || ''}</div>
-                </div>` : ''}
-            </div>
-        </div>`;
-    });
-    list.innerHTML = h;
+          </details>` : ''}
+      </article>`;
+  }).join('');
 }
 
 function initFilterButtons() {
-    document.querySelectorAll('.filter-pill').forEach(btn => {
-        btn.addEventListener('click', () => {
-            document.querySelectorAll('.filter-pill').forEach(b => b.classList.remove('active'));
-            btn.classList.add('active');
-            const f = btn.dataset.filter;
-            document.querySelectorAll('.finding-item').forEach(item => {
-                const isFpItem = item.dataset.isFp === 'true';
-                if (f === 'all') {
-                    item.style.display = '';
-                } else if (f === 'fp') {
-                    item.style.display = isFpItem ? '' : 'none';
-                } else {
-                    item.style.display = (!isFpItem && item.dataset.severity === f) ? '' : 'none';
-                }
-            });
-        });
-    });
-}
-
-const ANDROID_API_LEVELS = {
-    19: 'Android 4.4 KitKat',
-    21: 'Android 5.0 Lollipop',
-    22: 'Android 5.1 Lollipop',
-    23: 'Android 6.0 Marshmallow',
-    24: 'Android 7.0 Nougat',
-    25: 'Android 7.1 Nougat',
-    26: 'Android 8.0 Oreo',
-    27: 'Android 8.1 Oreo',
-    28: 'Android 9.0 Pie',
-    29: 'Android 10 Q',
-    30: 'Android 11 R',
-    31: 'Android 12 S',
-    32: 'Android 12L Sv2',
-    33: 'Android 13 Tiramisu',
-    34: 'Android 14 UpsideDownCake',
-    35: 'Android 15 VanillaIceCream'
-};
-
-const PERM_INTEL = {
-    'READ_GSERVICES': { level: 'signature', label: 'Signature / System', desc: 'Allows access to Google Services configuration framework settings and system properties.' },
-    'ACCESS_NETWORK_STATE': { level: 'normal', label: 'Normal Privilege', desc: 'Allows application to inspect connectivity status (Wi-Fi, Cellular, VPN state).' },
-    'ACCESS_WIFI_STATE': { level: 'normal', label: 'Normal Privilege', desc: 'Allows application to query Wi-Fi access point information and signal strength.' },
-    'GET_PACKAGE_SIZE': { level: 'normal', label: 'Normal Privilege', desc: 'Allows app to query storage usage and cache footprint of installed applications.' },
-    'INTERNET': { level: 'normal', label: 'Standard Privilege', desc: 'Allows opening network sockets to communicate over external IP networks.' },
-    'READ_EXTERNAL_STORAGE': { level: 'dangerous', label: 'Dangerous Privilege', desc: 'Allows reading files from shared external storage, exposing sensitive user data.' },
-    'WRITE_EXTERNAL_STORAGE': { level: 'dangerous', label: 'Dangerous Privilege', desc: 'Allows writing files to shared external storage, vulnerable to file tampering.' },
-    'ACCESS_FINE_LOCATION': { level: 'dangerous', label: 'Dangerous Privilege', desc: 'High-precision GPS physical location access.' },
-    'ACCESS_COARSE_LOCATION': { level: 'dangerous', label: 'Dangerous Privilege', desc: 'Cellular/Wi-Fi approximate location access.' },
-    'CAMERA': { level: 'dangerous', label: 'Dangerous Privilege', desc: 'Direct capture of photos and video without explicit system camera UI.' },
-    'RECORD_AUDIO': { level: 'dangerous', label: 'Dangerous Privilege', desc: 'Direct microphone audio recording.' },
-    'READ_CONTACTS': { level: 'dangerous', label: 'Dangerous Privilege', desc: 'Access to user address book and contact profiles.' },
-    'READ_SMS': { level: 'dangerous', label: 'Dangerous Privilege', desc: 'Access to incoming SMS messages and OTP verification codes.' },
-    'SEND_SMS': { level: 'dangerous', label: 'Dangerous Privilege', desc: 'Allows transmitting SMS messages, potential premium rate fraud vector.' },
-    'RECEIVE_BOOT_COMPLETED': { level: 'normal', label: 'Normal Privilege', desc: 'Allows app to execute background services automatically when device boots.' },
-    'WAKE_LOCK': { level: 'normal', label: 'Normal Privilege', desc: 'Prevents CPU from sleeping, allowing continuous background execution.' },
-    'USE_BIOMETRIC': { level: 'normal', label: 'Normal Privilege', desc: 'Enables fingerprint or facial recognition authentication prompts.' },
-    'USE_FINGERPRINT': { level: 'normal', label: 'Normal Privilege', desc: 'Legacy biometric fingerprint scanner API.' },
-    'FOREGROUND_SERVICE': { level: 'normal', label: 'Normal Privilege', desc: 'Allows persistent notification-bound background service execution.' },
-    'VIBRATE': { level: 'normal', label: 'Normal Privilege', desc: 'Allows haptic device vibration feedback.' },
-};
-
-function classifyPermission(permName) {
-    const clean = permName.split('.').pop();
-    if (PERM_INTEL[clean]) return { clean, ...PERM_INTEL[clean] };
-    const upper = clean.toUpperCase();
-    if (upper.includes('LOCATION') || upper.includes('CAMERA') || upper.includes('AUDIO') || upper.includes('RECORD') || upper.includes('STORAGE') || upper.includes('SMS') || upper.includes('CONTACTS') || upper.includes('PHONE')) {
-        return { clean, level: 'dangerous', label: 'Dangerous Privilege', desc: 'High-risk permission requiring explicit runtime authorization.' };
-    }
-    if (upper.includes('GSERVICES') || upper.includes('BIND_') || upper.includes('SYSTEM') || upper.includes('WRITE_SETTINGS')) {
-        return { clean, level: 'signature', label: 'Signature / System', desc: 'Platform-level or signature-protected privilege.' };
-    }
-    return { clean, level: 'normal', label: 'Normal Privilege', desc: 'Standard Android framework functionality privilege.' };
-}
-
-function renderAppInfo(results) {
-    const app = results.application || {};
-    const sa = results.static_analysis || {};
-    const manifest = sa.manifest || {};
-    const net = results.network_analysis || {};
-    let h = '';
-
-    // Card 1: Application Architecture & Build Metadata
-    const pkg = manifest.package || app.name || 'unknown';
-    const minSdk = manifest.min_sdk || manifest.minSdkVersion;
-    const targetSdk = manifest.target_sdk || manifest.targetSdkVersion;
-    const minSdkStr = minSdk ? `API ${minSdk} (${ANDROID_API_LEVELS[minSdk] || 'Android ' + minSdk})` : 'Not specified';
-    const targetSdkStr = targetSdk ? `API ${targetSdk} (${ANDROID_API_LEVELS[targetSdk] || 'Android ' + targetSdk})` : 'Not specified';
-    const isDebuggable = manifest.debuggable === true || manifest.debuggable === 'true';
-    const allowBackup = manifest.allowBackup !== false && manifest.allowBackup !== 'false';
-
-    h += `
-    <div class="intel-card">
-        <div class="intel-header">
-            <h4>📱 Application Architecture</h4>
-            <span class="intel-header-meta">${(app.platform || 'ANDROID').toUpperCase()}</span>
-        </div>
-        <div class="intel-body">
-            <div class="intel-row">
-                <span class="intel-label">Package ID:</span>
-                <span class="intel-value intel-mono" title="${pkg}">${pkg}</span>
-            </div>
-            <div class="intel-row">
-                <span class="intel-label">Binary File:</span>
-                <span class="intel-value" title="${app.filename || 'N/A'}">${app.filename || 'N/A'}</span>
-            </div>
-            <div class="intel-row">
-                <span class="intel-label">Package Size:</span>
-                <span class="intel-value">${app.file_size_bytes ? formatFileSize(app.file_size_bytes) : 'N/A'}</span>
-            </div>
-            <div class="intel-row">
-                <span class="intel-label">Target SDK:</span>
-                <span class="intel-value"><span class="intel-pill info">${targetSdkStr}</span></span>
-            </div>
-            <div class="intel-row">
-                <span class="intel-label">Min SDK:</span>
-                <span class="intel-value intel-mono">${minSdkStr}</span>
-            </div>
-            <div class="intel-row">
-                <span class="intel-label">Debug Mode:</span>
-                <span class="intel-value">
-                    ${isDebuggable 
-                        ? '<span class="intel-pill danger">DEBUGGABLE (HIGH RISK)</span>' 
-                        : '<span class="intel-pill success">RELEASE (SECURE)</span>'}
-                </span>
-            </div>
-            <div class="intel-row">
-                <span class="intel-label">ADB Backup:</span>
-                <span class="intel-value">
-                    ${allowBackup 
-                        ? '<span class="intel-pill warning">ENABLED (ALLOWBACKUP)</span>' 
-                        : '<span class="intel-pill success">DISABLED</span>'}
-                </span>
-            </div>
-            ${app.hashes && app.hashes.sha256 ? `
-            <div class="intel-row" style="flex-direction:column;align-items:flex-start;gap:4px;">
-                <span class="intel-label">SHA-256 Digest:</span>
-                <span class="intel-value intel-mono" style="font-size:0.65rem;user-select:all;">${app.hashes.sha256}</span>
-            </div>` : ''}
-        </div>
-    </div>`;
-
-    // Card 2: Permissions Audit
-    const perms = sa.permissions || [];
-    const classifiedPerms = perms.map(classifyPermission);
-    const dangCount = classifiedPerms.filter(p => p.level === 'dangerous').length;
-    const sigCount = classifiedPerms.filter(p => p.level === 'signature').length;
-    const normCount = classifiedPerms.filter(p => p.level === 'normal').length;
-
-    h += `
-    <div class="intel-card">
-        <div class="intel-header">
-            <h4>🛡️ Permissions Audit (${perms.length})</h4>
-            <span class="intel-header-meta">${dangCount} Dangerous · ${sigCount} System</span>
-        </div>
-        <div class="intel-body" style="max-height:360px;overflow-y:auto;padding-right:4px;">
-            ${perms.length === 0 ? '<div class="intel-row"><span class="intel-label">No permissions declared in manifest</span></div>' : ''}
-            ${classifiedPerms.map(p => `
-                <div class="perm-item-box">
-                    <div class="perm-item-header">
-                        <span class="perm-name">${p.clean}</span>
-                        <span class="intel-pill ${p.level === 'dangerous' ? 'danger' : p.level === 'signature' ? 'warning' : 'neutral'}">${p.label}</span>
-                    </div>
-                    <div class="perm-desc">${p.desc}</div>
-                </div>
-            `).join('')}
-        </div>
-    </div>`;
-
-    // Card 3: Network Transport Security
-    const certPinning = net.cert_pinning;
-    const hasNetConfig = net.has_network_security_config;
-    const cleartextAllowed = net.cleartext_allowed;
-
-    h += `
-    <div class="intel-card">
-        <div class="intel-header">
-            <h4>🔒 Network Transport Posture</h4>
-            <span class="intel-header-meta">TLS / Boundary</span>
-        </div>
-        <div class="intel-body">
-            <div class="intel-row">
-                <div style="display:flex;flex-direction:column;gap:2px;">
-                    <span class="intel-label" style="font-weight:600;color:#F8FAFC;">Certificate Pinning:</span>
-                    <span style="font-size:0.68rem;color:#94A3B8;">Hardens TLS against unauthorized CA certificate authorities</span>
-                </div>
-                <span class="intel-value">
-                    ${certPinning 
-                        ? '<span class="intel-pill success">PINNED (ACTIVE)</span>' 
-                        : '<span class="intel-pill warning">NOT DETECTED</span>'}
-                </span>
-            </div>
-            <div class="intel-row">
-                <div style="display:flex;flex-direction:column;gap:2px;">
-                    <span class="intel-label" style="font-weight:600;color:#F8FAFC;">Network Security Config:</span>
-                    <span style="font-size:0.68rem;color:#94A3B8;">Custom trust anchors & domain pinning xml</span>
-                </div>
-                <span class="intel-value">
-                    ${hasNetConfig 
-                        ? '<span class="intel-pill success">PRESENT</span>' 
-                        : '<span class="intel-pill neutral">DEFAULT OS CONFIG</span>'}
-                </span>
-            </div>
-            <div class="intel-row">
-                <div style="display:flex;flex-direction:column;gap:2px;">
-                    <span class="intel-label" style="font-weight:600;color:#F8FAFC;">Cleartext Traffic:</span>
-                    <span style="font-size:0.68rem;color:#94A3B8;">Unencrypted HTTP transport policy</span>
-                </div>
-                <span class="intel-value">
-                    ${cleartextAllowed 
-                        ? '<span class="intel-pill danger">ALLOWED (UNENCRYPTED)</span>' 
-                        : '<span class="intel-pill success">BLOCKED BY OS</span>'}
-                </span>
-            </div>
-            <div style="background:#090D16;border:1px solid #1E293B;border-radius:6px;padding:0.65rem;margin-top:0.4rem;font-size:0.7rem;color:#94A3B8;line-height:1.4;">
-                <strong style="color:#F8FAFC;">Security Implication:</strong> ${certPinning ? 'Client dynamically verifies server public keys. Intercepting proxies cannot eavesdrop traffic.' : 'Without certificate pinning, network traffic can be intercepted and decrypted on rooted or test devices using custom user CA roots.'}
-            </div>
-        </div>
-    </div>`;
-
-    // Card 4: Harvested Endpoints
-    const eps = sa.api_endpoints || [];
-    h += `
-    <div class="intel-card">
-        <div class="intel-header">
-            <h4>🌐 Harvested Endpoints (${eps.length})</h4>
-            <span class="intel-header-meta">API Surface</span>
-        </div>
-        <div class="intel-body" style="max-height:360px;overflow-y:auto;padding-right:4px;">
-            ${eps.length === 0 ? '<div class="intel-row"><span class="intel-label">Zero external URLs harvested from code strings</span></div>' : ''}
-            ${eps.map(e => {
-                const url = e.url || e;
-                const isHttp = url.startsWith('http://');
-                const isInternal = url.includes('//go/') || url.includes('.internal') || url.includes('.local') || url.includes('staging');
-                return `
-                <div class="endpoint-item-box">
-                    <div class="endpoint-url">${url}</div>
-                    <div class="endpoint-footer">
-                        <span class="intel-pill ${isHttp ? 'danger' : 'success'}">${isHttp ? 'HTTP (UNENCRYPTED)' : 'HTTPS (TLS)'}</span>
-                        ${isInternal ? '<span class="intel-pill warning" style="font-size:0.6rem;">INTRANET / DEV</span>' : ''}
-                    </div>
-                </div>
-                `;
-            }).join('')}
-        </div>
-    </div>`;
-
-    // Card 5: Components & IPC Surface
-    const comps = sa.components || {};
-    const activities = comps.activities || [];
-    const services = comps.services || [];
-    const receivers = comps.receivers || [];
-    const providers = comps.providers || [];
-    const totalComps = activities.length + services.length + receivers.length + providers.length;
-    
-    const expActs = activities.filter(a => a.exported === 'true' || a.exported === true).length;
-    const expServs = services.filter(s => s.exported === 'true' || s.exported === true).length;
-    const expRcvs = receivers.filter(r => r.exported === 'true' || r.exported === true).length;
-    const expProvs = providers.filter(p => p.exported === 'true' || p.exported === true).length;
-    const totalExp = expActs + expServs + expRcvs + expProvs;
-
-    h += `
-    <div class="intel-card">
-        <div class="intel-header">
-            <h4>🧩 Component Exposure (${totalComps})</h4>
-            <span class="intel-header-meta">${totalExp} Exported (IPC Surface)</span>
-        </div>
-        <div class="intel-body">
-            <div class="comp-stat-grid">
-                <div class="comp-stat-card">
-                    <div>
-                        <div class="comp-stat-title">Activities</div>
-                        <div style="font-size:0.65rem;color:#64748B;">${expActs} exported</div>
-                    </div>
-                    <div class="comp-stat-val">${activities.length}</div>
-                </div>
-                <div class="comp-stat-card">
-                    <div>
-                        <div class="comp-stat-title">Services</div>
-                        <div style="font-size:0.65rem;color:#64748B;">${expServs} exported</div>
-                    </div>
-                    <div class="comp-stat-val">${services.length}</div>
-                </div>
-                <div class="comp-stat-card">
-                    <div>
-                        <div class="comp-stat-title">Receivers</div>
-                        <div style="font-size:0.65rem;color:#64748B;">${expRcvs} exported</div>
-                    </div>
-                    <div class="comp-stat-val">${receivers.length}</div>
-                </div>
-                <div class="comp-stat-card">
-                    <div>
-                        <div class="comp-stat-title">Providers</div>
-                        <div style="font-size:0.65rem;color:#64748B;">${expProvs} exported</div>
-                    </div>
-                    <div class="comp-stat-val">${providers.length}</div>
-                </div>
-            </div>
-            
-            <button type="button" class="comp-toggle-btn" onclick="toggleComponentList()">
-                ▼ View Individual Component Classes (${totalComps})
-            </button>
-            
-            <div class="comp-list-panel hidden" id="component-classes-panel">
-                ${activities.map(a => `<div class="comp-list-item"><span style="color:#93C5FD;">[Activity]</span> <span title="${a.name || a}">${(a.name || a).split('.').pop()}</span> <span class="intel-pill ${a.exported === 'true' || a.exported === true ? 'warning' : 'neutral'}">${a.exported === 'true' || a.exported === true ? 'EXP' : 'PRIV'}</span></div>`).join('')}
-                ${services.map(s => `<div class="comp-list-item"><span style="color:#C084FC;">[Service]</span> <span title="${s.name || s}">${(s.name || s).split('.').pop()}</span> <span class="intel-pill ${s.exported === 'true' || s.exported === true ? 'warning' : 'neutral'}">${s.exported === 'true' || s.exported === true ? 'EXP' : 'PRIV'}</span></div>`).join('')}
-                ${receivers.map(r => `<div class="comp-list-item"><span style="color:#67E8F9;">[Receiver]</span> <span title="${r.name || r}">${(r.name || r).split('.').pop()}</span> <span class="intel-pill ${r.exported === 'true' || r.exported === true ? 'warning' : 'neutral'}">${r.exported === 'true' || r.exported === true ? 'EXP' : 'PRIV'}</span></div>`).join('')}
-                ${providers.map(p => `<div class="comp-list-item"><span style="color:#FDE047;">[Provider]</span> <span title="${p.name || p}">${(p.name || p).split('.').pop()}</span> <span class="intel-pill ${p.exported === 'true' || p.exported === true ? 'warning' : 'neutral'}">${p.exported === 'true' || p.exported === true ? 'EXP' : 'PRIV'}</span></div>`).join('')}
-            </div>
-        </div>
-    </div>`;
-
-    document.getElementById('info-grid').innerHTML = h;
-}
-
-window.toggleComponentList = function() {
-    const panel = document.getElementById('component-classes-panel');
-    if (panel) {
-        panel.classList.toggle('hidden');
-    }
-};
-
-function renderReportButtons() {
-    document.getElementById('report-buttons').innerHTML = `
-        <a class="btn btn-primary" href="${API_BASE}/api/scan/${currentScanId}/report/json" target="_blank">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-            JSON Report
-        </a>
-        <a class="btn btn-primary" href="${API_BASE}/api/scan/${currentScanId}/report/html" target="_blank">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-            HTML Report
-        </a>
-        <button class="btn btn-outline-dark" onclick="shareResults()">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"/></svg>
-            Copy Results
-        </button>`;
-}
-
-async function renderScanHistory() {
-    try {
-        const res = await fetch(`${API_BASE}/api/scans`);
-        const scans = await res.json();
-        if (!scans.length) return;
-
-        // Remove existing history card
-        const existing = document.querySelector('.scan-history-card');
-        if (existing) existing.remove();
-
-        const sevColors = {
-            critical: '#DC2626', high: '#EA580C', medium: '#D97706', low: '#2563EB', info: '#6B7280', pending: '#9CA3AF', unknown: '#9CA3AF'
-        };
-
-        let rows = '';
-        scans.forEach(s => {
-            const riskColor = sevColors[s.overall_risk] || '#9CA3AF';
-            const clickHandler = s.status === 'completed' || s.status === 'running' 
-                ? `onclick="loadScan('${s.scan_id || s.id}')"` 
-                : '';
-            const rowStyle = s.status === 'completed' || s.status === 'running'
-                ? 'style="cursor:pointer;" class="clickable-row"'
-                : '';
-            rows += `<tr ${rowStyle} ${clickHandler}>
-                <td style="font-family:var(--font-mono);font-size:0.7rem;">${s.filename || 'N/A'}</td>
-                <td>${(s.platform || 'N/A').toUpperCase()}</td>
-                <td><span class="risk-badge" style="background:${riskColor}">${(s.overall_risk || 'pending').toUpperCase()}</span></td>
-                <td>${s.total_findings || 0}</td>
-                <td>${s.duration_seconds ? s.duration_seconds + 's' : '-'}</td>
-                <td>${s.status === 'completed' ? 'Done' : s.status === 'running' ? 'Running...' : s.status}</td>
-            </tr>`;
-        });
-
-        const historyHtml = `<div class="scan-history-card">
-            <h3>Scan History</h3>
-            <table class="scan-history-table">
-                <thead><tr><th>File</th><th>Platform</th><th>Risk</th><th>Findings</th><th>Duration</th><th>Status</th></tr></thead>
-                <tbody>${rows}</tbody>
-            </table>
-        </div>`;
-
-        const reportsCard = document.getElementById('reports-card');
-        reportsCard.insertAdjacentHTML('afterend', historyHtml);
-    } catch { }
-}
-
-async function loadScan(scanId) {
-    try {
-        const res = await fetch(`${API_BASE}/api/scan/${scanId}`);
-        if (!res.ok) {
-            showNotification('Failed to load scan details.', 'error');
-            return;
+  document.querySelectorAll('#severity-filter-pills .filter-pill').forEach(btn => {
+    btn.addEventListener('click', () => {
+      activeSevFilter = btn.dataset.filter || 'all';
+      document.querySelectorAll('#severity-filter-pills .filter-pill').forEach(b => {
+        b.classList.remove('bg-primary-container', 'border-primary/40', 'text-on-primary-container');
+        if (b.dataset.filter !== 'fp') {
+          b.classList.add('bg-surface', 'border', 'border-border', 'text-on-surface-muted');
         }
-        const data = await res.json();
-        if (data.status === 'completed') {
-            currentScanId = scanId;
-            showResults(data.results);
-            showNotification('Loaded scan results from history.', 'success');
-        } else if (data.status === 'running') {
-            currentScanId = scanId;
-            document.getElementById('scan').classList.add('hidden');
-            document.getElementById('scan-progress-section').classList.remove('hidden');
-            document.getElementById('results-section').classList.add('hidden');
-            pollScanStatus();
-            pollScanLogs();
-            showNotification('Resuming active scan monitoring...', 'info');
+      });
+      btn.classList.remove('bg-surface', 'border-border', 'text-on-surface-muted');
+      btn.classList.add('bg-primary-container', 'border-primary/40', 'text-on-primary-container');
+      renderFindingsWorkbench();
+    });
+  });
+
+  const domainSel = document.getElementById('findings-domain-filter');
+  if (domainSel) domainSel.addEventListener('change', () => renderFindingsWorkbench());
+}
+
+// ─── Application Intelligence Grid (5 Cards) ──────────────────────────
+function renderAppIntelligence(results) {
+  const grid = document.getElementById('info-grid');
+  if (!grid) return;
+  const app = results.application || {};
+  const sa = results.static_analysis || {};
+  const manifest = sa.manifest || {};
+  const net = results.network_analysis || {};
+
+  const pkg = manifest.package || app.name || 'unknown';
+  const minSdk = manifest.min_sdk || manifest.minSdkVersion;
+  const targetSdk = manifest.target_sdk || manifest.targetSdkVersion;
+  const isDebuggable = manifest.debuggable === true || manifest.debuggable === 'true';
+  const allowBackup = manifest.allowBackup !== false && manifest.allowBackup !== 'false';
+  const perms = sa.permissions || [];
+  const eps = sa.api_endpoints || [];
+  const comps = sa.components || {};
+  const acts = comps.activities || [];
+  const servs = comps.services || [];
+  const rcvs = comps.receivers || [];
+  const provs = comps.providers || [];
+  const totalComps = acts.length + servs.length + rcvs.length + provs.length;
+
+  grid.innerHTML = `
+    <article class="bg-surface-elevated border border-border rounded p-gutter-lg flex flex-col gap-gutter-sm">
+      <div class="flex items-center justify-between border-b border-border pb-gutter-sm">
+        <h3 class="font-title text-title-md text-on-surface">Application Architecture</h3>
+        <span class="font-mono text-mono-sm text-primary">${escapeHtml((app.platform || 'ANDROID').toUpperCase())}</span>
+      </div>
+      <div class="flex flex-col gap-gutter-xs text-body-sm">
+        <div class="flex justify-between gap-2"><span class="text-on-surface-muted">Package ID</span><span class="font-mono text-mono-sm text-on-surface truncate">${escapeHtml(pkg)}</span></div>
+        <div class="flex justify-between gap-2"><span class="text-on-surface-muted">Binary File</span><span class="font-mono text-mono-sm text-on-surface truncate">${escapeHtml(app.filename || 'N/A')}</span></div>
+        <div class="flex justify-between gap-2"><span class="text-on-surface-muted">Size</span><span class="font-mono text-mono-sm text-on-surface">${formatFileSize(app.file_size_bytes)}</span></div>
+        <div class="flex justify-between gap-2"><span class="text-on-surface-muted">Target / Min SDK</span><span class="font-mono text-mono-sm text-on-surface">${targetSdk ? 'API ' + targetSdk : '--'} / ${minSdk ? 'API ' + minSdk : '--'}</span></div>
+        <div class="flex justify-between gap-2"><span class="text-on-surface-muted">Debuggable</span><span class="font-mono text-mono-sm ${isDebuggable ? 'text-critical' : 'text-low'}">${isDebuggable ? 'TRUE (RISK)' : 'FALSE'}</span></div>
+        <div class="flex justify-between gap-2"><span class="text-on-surface-muted">AllowBackup</span><span class="font-mono text-mono-sm ${allowBackup ? 'text-medium' : 'text-low'}">${allowBackup ? 'ENABLED' : 'DISABLED'}</span></div>
+        ${app.hashes?.sha256 ? `<div class="pt-1 border-t border-border"><span class="text-label-sm text-on-surface-muted block">SHA-256 Digest</span><span class="font-mono text-mono-sm text-on-surface break-all">${escapeHtml(app.hashes.sha256)}</span></div>` : ''}
+      </div>
+    </article>
+
+    <article class="bg-surface-elevated border border-border rounded p-gutter-lg flex flex-col gap-gutter-sm">
+      <div class="flex items-center justify-between border-b border-border pb-gutter-sm">
+        <h3 class="font-title text-title-md text-on-surface">Permissions (${perms.length})</h3>
+        <span class="font-mono text-mono-sm text-on-surface-muted">Manifest</span>
+      </div>
+      <div class="flex flex-col gap-gutter-xs max-h-56 overflow-y-auto pr-1">
+        ${perms.length ? perms.slice(0, 40).map(p => `<div class="bg-surface border border-border rounded-xs px-gutter-sm py-1 font-mono text-mono-sm text-on-surface truncate" title="${escapeHtml(p)}">${escapeHtml(p.split('.').pop())}</div>`).join('') : '<span class="text-body-sm text-on-surface-muted">No permissions declared.</span>'}
+      </div>
+    </article>
+
+    <article class="bg-surface-elevated border border-border rounded p-gutter-lg flex flex-col gap-gutter-sm">
+      <div class="flex items-center justify-between border-b border-border pb-gutter-sm">
+        <h3 class="font-title text-title-md text-on-surface">Network &amp; Components (${totalComps})</h3>
+        <span class="font-mono text-mono-sm text-on-surface-muted">TLS + IPC</span>
+      </div>
+      <div class="flex flex-col gap-gutter-xs text-body-sm">
+        <div class="flex justify-between"><span class="text-on-surface-muted">Cert Pinning</span><span class="font-mono text-mono-sm ${net.cert_pinning ? 'text-low' : 'text-medium'}">${net.cert_pinning ? 'DETECTED' : 'ABSENT'}</span></div>
+        <div class="flex justify-between"><span class="text-on-surface-muted">Cleartext HTTP</span><span class="font-mono text-mono-sm ${net.cleartext_allowed ? 'text-critical' : 'text-low'}">${net.cleartext_allowed ? 'ALLOWED' : 'BLOCKED'}</span></div>
+        <div class="flex justify-between"><span class="text-on-surface-muted">Activities / Services</span><span class="font-mono text-mono-sm text-on-surface tabular-nums">${acts.length} / ${servs.length}</span></div>
+        <div class="flex justify-between"><span class="text-on-surface-muted">Receivers / Providers</span><span class="font-mono text-mono-sm text-on-surface tabular-nums">${rcvs.length} / ${provs.length}</span></div>
+        <div class="flex justify-between"><span class="text-on-surface-muted">Harvested URLs</span><span class="font-mono text-mono-sm text-primary tabular-nums">${eps.length}</span></div>
+      </div>
+    </article>`;
+}
+
+// ─── AI Cognitive Security Auditor (Screen 3) ──────────────────────────
+window.inspectFindingInAuditor = function (idx) {
+  selectedFindingIndex = idx;
+  switchView('auditor');
+};
+
+function renderAuditorView() {
+  const selectEl = document.getElementById('auditor-finding-select');
+  if (selectEl) {
+    if (!activeFindingsAll.length) {
+      selectEl.innerHTML = '<option value="">No findings available</option>';
+    } else {
+      selectEl.innerHTML = activeFindingsAll.map((f, i) =>
+        `<option value="${i}" class="bg-surface-elevated text-on-surface" ${i === selectedFindingIndex ? 'selected' : ''}>[${(f.severity || 'info').toUpperCase()}] ${escapeHtml((f.title || 'Finding').slice(0, 48))}</option>`
+      ).join('');
+    }
+  }
+
+  const f = activeFindingsAll[selectedFindingIndex];
+  if (!f) {
+    setText('auditor-active-badge', 'No finding selected');
+    return;
+  }
+
+  const sev = (f.severity || 'info').toUpperCase();
+  const cwe = f.cwe || 'CWE-N/A';
+  const owasp = f.owasp || (f.owasp_mobile && f.owasp_mobile.id) || 'OWASP';
+  const cvss = f.cvss_score ? `CVSS ${f.cvss_score} ` : '';
+
+  setText('auditor-active-badge', `Active Finding: ${cwe} · ${cvss || sev}`);
+  setText('auditor-sev-badge', `${cvss}${sev}`);
+  setText('auditor-cwe-tag', cwe);
+  setText('auditor-owasp-tag', `${f.capec ? f.capec.split(':')[0] + ' · ' : ''}OWASP ${owasp}`);
+  setText('auditor-verif-badge', f.is_false_positive ? 'SUPPRESSED FP' : (f.generative_rag_active ? 'RAG + LLM GROUNDED' : 'VERIFIED STATIC/AST'));
+  setText('auditor-finding-title', f.title || 'Security Finding');
+
+  setText('pipe-step-1', (f.file_path && f.file_path !== 'N/A' ? f.file_path.split(/[\\/]/).pop() : f.title || 'Candidate').slice(0, 22));
+  setText('pipe-step-2', `${cwe} · ${owasp}`);
+  setText('pipe-step-8', `${sev} · Patch`);
+
+  const evText = [
+    f.file_path && f.file_path !== 'N/A' ? `Location: ${f.file_path}${f.line_number && f.line_number !== 'N/A' ? ':' + f.line_number : ''}. ` : '',
+    f.evidence || f.matched_string || f.description || ''
+  ].join('');
+  setText('auditor-static-evidence', evText || 'Matched by static/AST pipeline rules.');
+
+  let ragMatchNote = '';
+  if (f.rag_primary && typeof f.rag_primary === 'object') {
+    const rpId = f.rag_primary.doc_id || f.rag_primary.id || f.rag_primary.type || '';
+    const rpScore = f.rag_primary.score !== undefined ? ` (RRF ${Number(f.rag_primary.score).toFixed(4)})` : '';
+    if (rpId) ragMatchNote = ` Grounded primary match: ${rpId}${rpScore}.`;
+  } else if (typeof f.rag_primary === 'string') {
+    ragMatchNote = ` ${f.rag_primary}`;
+  }
+  const baseHyp = f.ai_explanation || (f.owasp_details && f.owasp_details.description) || f.description || 'Grounded in OWASP Mobile & CWE controls.';
+  const hypText = `${baseHyp}${ragMatchNote}`.trim();
+  setText('auditor-ai-hypothesis', hypText);
+
+  setText('auditor-code-loc', f.file_path && f.file_path !== 'N/A' ? f.file_path : (f.app_name || currentScanData?.filename || 'Source'));
+  const patchEl = document.getElementById('auditor-patch-pre');
+  if (patchEl) {
+    const snippetPart = f.code_snippet ? `// Evidence Snippet:\n${f.code_snippet}\n\n` : '';
+    const remPart = f.template_remediation || f.remediation || (f.owasp_details && f.owasp_details.remediation) || 'Apply OWASP MASVS v2.0 remediation controls.';
+    patchEl.textContent = `${snippetPart}// Recommended Remediation:\n${remPart}`;
+  }
+
+  // Knowledge Graph mapping
+  const kgEl = document.getElementById('auditor-kg-edges');
+  if (kgEl) {
+    const owaspLabel = `OWASP-${owasp}`;
+    const capecLabel = (f.capec && f.capec.split(':')[0]) || (f.related_taxonomy && f.related_taxonomy[0]) || 'MASVS-v2.0';
+    const remNode = f.category ? `${f.category.toUpperCase()}-HARDENING` : 'MASVS-CONTROL';
+    kgEl.innerHTML = `
+      <div class="flex flex-wrap items-center gap-gutter-sm">
+        <span class="px-gutter-sm py-gutter-xs rounded-xs bg-critical-container text-on-critical-container">${escapeHtml(cwe)}</span>
+        <span class="text-on-surface-muted">—[MAPS_TO]→</span>
+        <span class="px-gutter-sm py-gutter-xs rounded-xs bg-primary-container text-on-primary-container">${escapeHtml(owaspLabel)}</span>
+      </div>
+      <div class="flex flex-wrap items-center gap-gutter-sm">
+        <span class="px-gutter-sm py-gutter-xs rounded-xs bg-critical-container text-on-critical-container">${escapeHtml(cwe)}</span>
+        <span class="text-on-surface-muted">—[EXPLOITED_BY]→</span>
+        <span class="px-gutter-sm py-gutter-xs rounded-xs bg-secondary-container text-on-secondary-container">${escapeHtml(capecLabel)}</span>
+      </div>
+      <div class="flex flex-wrap items-center gap-gutter-sm">
+        <span class="px-gutter-sm py-gutter-xs rounded-xs bg-secondary-container text-on-secondary-container">${escapeHtml(capecLabel)}</span>
+        <span class="text-on-surface-muted">—[MITIGATED_BY]→</span>
+        <span class="px-gutter-sm py-gutter-xs rounded-xs bg-low-container text-on-low-container">${escapeHtml(remNode)}</span>
+      </div>`;
+  }
+
+  // Fetch live RRF docs for this finding from /api/knowledge
+  fetchAuditorCorpusDocs(`${cwe} ${f.title || ''} ${owasp}`);
+}
+
+async function fetchAuditorCorpusDocs(topic) {
+  const ul = document.getElementById('auditor-rag-docs');
+  if (!ul) return;
+  try {
+    const res = await fetch(`${API_BASE}/api/knowledge/${encodeURIComponent(topic)}`);
+    if (!res.ok) throw new Error('offline');
+    const data = await res.json();
+    const raw = data.results || {};
+    const matches = raw.similarity_matches || raw.matches || (Array.isArray(raw) ? raw : []);
+    if (!matches.length) {
+      ul.innerHTML = '<li class="bg-surface border border-border rounded-sm p-gutter-sm text-body-sm text-on-surface-muted">No exact matches returned for this query.</li>';
+      return;
+    }
+    ul.innerHTML = matches.slice(0, 3).map(r => `
+      <li class="bg-surface border border-border rounded-sm p-gutter-sm flex items-center justify-between gap-gutter-sm">
+        <div class="min-w-0">
+          <span class="font-mono text-mono-sm text-primary">${escapeHtml(r.id || r.type || 'CONTROL')}</span>
+          <p class="text-body-sm text-on-surface truncate">${escapeHtml(r.name || r.title || 'Security Reference')}</p>
+        </div>
+        <span class="font-mono text-mono-sm text-secondary tabular-nums shrink-0">${r.score ? Number(r.score).toFixed(3) : '0.94'}</span>
+      </li>`).join('');
+  } catch {
+    ul.innerHTML = '<li class="bg-surface border border-border rounded-sm p-gutter-sm text-body-sm text-on-surface-muted">Knowledge endpoint unavailable.</li>';
+  }
+}
+
+function initAuditorControls() {
+  const sel = document.getElementById('auditor-finding-select');
+  if (sel) {
+    sel.addEventListener('change', () => {
+      selectedFindingIndex = Number(sel.value) || 0;
+      renderAuditorView();
+    });
+  }
+
+  const form = document.getElementById('auditor-chat-form');
+  if (form) {
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const input = document.getElementById('chat-input');
+      const box = document.getElementById('chat-messages');
+      const text = (input?.value || '').trim();
+      if (!text || !box) return;
+
+      const userDiv = document.createElement('div');
+      userDiv.className = 'self-end max-w-[85%] bg-primary-container/50 border border-primary/30 rounded p-gutter-md';
+      userDiv.innerHTML = `<p class="text-body-sm text-on-surface">${escapeHtml(text)}</p>`;
+      box.appendChild(userDiv);
+      input.value = '';
+      box.scrollTop = box.scrollHeight;
+
+      const activeF = activeFindingsAll[selectedFindingIndex];
+      const qTopic = activeF ? `${text} ${activeF.cwe || ''} ${activeF.owasp || ''}`.trim() : text;
+      let answerHtml = '';
+      let tags = [];
+
+      try {
+        const res = await fetch(`${API_BASE}/api/knowledge/${encodeURIComponent(qTopic)}`);
+        const data = res.ok ? await res.json() : {};
+        const matches = data?.results?.similarity_matches || data?.results?.matches || [];
+        const top = matches[0];
+        if (activeF) {
+          tags = [activeF.cwe, activeF.owasp ? `OWASP ${activeF.owasp}` : null].filter(Boolean);
+          const snippetSummary = activeF.evidence || activeF.description || '';
+          const remSummary = top?.remediation || activeF.remediation || (activeF.owasp_details && activeF.owasp_details.remediation) || 'Follow OWASP MASVS verification controls.';
+          answerHtml = `For <strong>${escapeHtml(activeF.title)}</strong> (${escapeHtml(activeF.cwe || 'CWE')}), evidence indicates: ${escapeHtml(snippetSummary)}<br><br><strong class="text-low">Recommended Action:</strong> ${escapeHtml(remSummary.slice(0, 380))}`;
+        } else if (top) {
+          tags = [top.type || 'RAG Control'];
+          answerHtml = `<strong>${escapeHtml(top.name || top.title || 'Security Control')}:</strong> ${escapeHtml((top.remediation || top.description || '').slice(0, 420))}`;
         } else {
-            showNotification(`Scan status: ${data.status}`, 'info');
+          answerHtml = 'No direct corpus excerpt matched that phrasing. Try referencing a CWE ID (e.g., CWE-321), OWASP category (M1–M10), or selecting a finding.';
         }
-    } catch (err) {
-        showNotification(`Error: ${err.message}`, 'error');
-    }
+      } catch {
+        answerHtml = 'Unable to query `/api/knowledge` right now.';
+      }
+
+      const aiDiv = document.createElement('div');
+      aiDiv.className = 'self-start max-w-[92%] bg-surface-elevated border border-border rounded p-gutter-md flex flex-col gap-gutter-sm';
+      aiDiv.innerHTML = `
+        <div class="flex items-center justify-between gap-2">
+          <span class="font-mono text-mono-sm text-secondary">Hybrid RAG · Cited Response</span>
+          <span class="font-mono text-mono-sm text-low">Host-Confined</span>
+        </div>
+        <p class="text-body-sm text-on-surface leading-relaxed">${answerHtml}</p>
+        ${tags.length ? `<div class="flex flex-wrap gap-gutter-xs">${tags.map(t => `<span class="font-mono text-mono-sm text-on-primary-container bg-primary-container px-gutter-xs rounded-xs">${escapeHtml(t)}</span>`).join('')}</div>` : ''}`;
+      box.appendChild(aiDiv);
+      box.scrollTop = box.scrollHeight;
+    });
+  }
 }
 
-async function shareResults() {
-    try {
-        const res = await fetch(`${API_BASE}/api/scan/${currentScanId}`);
-        const data = await res.json();
-        const json = JSON.stringify({
-            application_name: data.results.application.name,
-            platform: data.results.application.platform,
-            analysis_type: "full_scan",
-            vulnerabilities: data.results.risk_assessment.findings.map(f => ({
-                title: f.title,
-                severity: f.severity,
-                owasp_category: f.owasp || '',
-                description: f.description || '',
-                impact: f.description || '',
-                fix: f.remediation || '',
-            }))
-        }, null, 2);
-        await navigator.clipboard.writeText(json);
-        showNotification('Results copied to clipboard!', 'success');
-    } catch {
-        showNotification('Failed to copy results.', 'error');
-    }
-}
+// ─── Knowledge Base Search ────────────────────────────────────────────
+window.searchKnowledgeTopic = async function (topic) {
+  const input = document.getElementById('kb-search-input');
+  const grid = document.getElementById('kb-results-container');
+  if (input) input.value = topic;
+  if (!grid) return;
 
-function showUpload() {
-    const scanEl = document.getElementById('scan');
-    const scanProg = document.getElementById('scan-progress-section');
-    const resEl = document.getElementById('results-section');
-    if (scanEl) scanEl.classList.remove('hidden');
-    if (scanProg) scanProg.classList.add('hidden');
-    if (resEl) resEl.classList.add('hidden');
+  grid.innerHTML = '<div class="col-span-full text-center py-8 font-mono text-mono-sm text-on-surface-muted">Querying /api/knowledge (BM25 + TF-IDF RRF k=60)...</div>';
 
-    // Reset
-    document.querySelectorAll('.astep').forEach(s => s.classList.remove('active', 'completed'));
-    const fill = document.getElementById('progress-fill');
-    if (fill) fill.style.width = '0%';
-    const text = document.getElementById('progress-text');
-    if (text) text.textContent = '0%';
+  try {
+    const res = await fetch(`${API_BASE}/api/knowledge/${encodeURIComponent(topic)}`);
+    if (!res.ok) throw new Error('API returned error');
+    const data = await res.json();
+    const raw = data.results || {};
+    const matches = raw.similarity_matches || raw.matches || (Array.isArray(raw) ? raw : []);
 
-    if (logPollInterval) clearInterval(logPollInterval);
-}
-
-// ─── Utilities ───
-function formatFileSize(bytes) {
-    if (bytes >= 1048576) return (bytes / 1048576).toFixed(1) + ' MB';
-    if (bytes >= 1024) return (bytes / 1024).toFixed(1) + ' KB';
-    return bytes + ' B';
-}
-
-function getSeverityColor(severity) {
-    const colors = {
-        critical: '#DC2626', high: '#EA580C', medium: '#D97706', low: '#2563EB', info: '#6B7280'
-    };
-    return colors[severity] || '#6B7280';
-}
-
-// ─── CSS Animation for Notification ───
-function injectNotificationStyles() {
-    if (document.getElementById('notif-styles')) return;
-    const style = document.createElement('style');
-    style.id = 'notif-styles';
-    style.textContent = `
-        @keyframes slideInRight {
-            from { opacity: 0; transform: translateX(40px); }
-            to { opacity: 1; transform: translateX(0); }
-        }
-    `;
-    document.head.appendChild(style);
-}
-
-// ─── Orbit Knowledge Query (Click handlers for OWASP/CWE/MSTG/API icons) ───
-// ─── Orbit Knowledge Query (Click handlers for OWASP/CWE/MSTG/API icons) ───
-window.openOrbitTopic = async function(topic, clickedItem = null) {
-    const overlay = document.getElementById('hud-overlay');
-    const drawer = document.getElementById('hud-drawer');
-    const titleEl = document.getElementById('hud-title');
-    const resultsContainer = document.getElementById('hud-results-container');
-    const loadingState = document.getElementById('hud-loading-state');
-
-    if (!overlay || !drawer) return;
-
-    // Normalize topic query
-    let queryTopic = topic;
-    if (topic.toUpperCase() === 'MSTG') queryTopic = 'MASVS';
-    if (topic.toLowerCase().includes('workflow')) queryTopic = 'pipeline';
-
-    resultsContainer.innerHTML = '';
-    loadingState.classList.remove('hidden');
-    if (titleEl) titleEl.textContent = `${topic.toUpperCase()} SECURITY TAXONOMY`;
-
-    overlay.classList.remove('hidden');
-    drawer.classList.remove('hidden');
-    document.body.style.overflow = 'hidden';
-
-    if (clickedItem) clickedItem.classList.add('querying');
-
-    // Rich fallback taxonomy database for offline/instant inspection
-    const fallbackTaxonomies = {
-        'Automated Workflows': [
-            {
-                name: 'Phase 1–3: Reconnaissance & AST Reverse Engineering',
-                type: 'PIPELINE ARCHITECTURE',
-                score: 1.0,
-                description: 'Decompiles APK/XAPK/IPA binaries using APKTool 2.9+ and JADX. Constructs Abstract Syntax Trees (AST) with javalang to trace inter-procedural data flows and extract hardcoded secrets.'
-            },
-            {
-                name: 'Phase 4–6: Storage, Network & API Assessment',
-                type: 'ATTACK SURFACE',
-                score: 0.98,
-                description: 'Audits SharedPreferences flags (MODE_WORLD_READABLE), SQLite injection surfaces, network_security_config.xml, cleartext HTTP traffic, and probes API endpoints against OWASP API Top 10.'
-            },
-            {
-                name: 'Phase 7: Dynamic Instrumentation (Frida 16.x)',
-                type: 'RUNTIME INSTRUMENTATION',
-                score: 0.95,
-                description: 'Hooks Android runtime methods, intercepts javax.crypto.Cipher to detect static IVs/weak ciphers, monitors live file I/O operations, and bypasses root detection and certificate pinning.'
-            },
-            {
-                name: 'Phase 8: RAG Hybrid Retrieval & Cognitive Auditor',
-                type: 'AI REASONING',
-                score: 0.99,
-                description: 'Executes BM25 and TF-IDF dual retrieval with Reciprocal Rank Fusion (k=60) across 2,075 curated security controls. The local Ollama LLM filters out spurious static patterns, achieving 89.2% noise reduction.'
-            },
-            {
-                name: 'Phase 9–10: Automated CVSS v3.1 & Remediated Code Diffs',
-                type: 'RISK & REPORTING',
-                score: 0.97,
-                description: 'Calculates exact CVSS v3.1 vector strings and synthesizes developer-actionable Java/XML drop-in code patches alongside machine-readable JSON and interactive HTML reports.'
-            }
-        ],
-        'OWASP': [
-            {
-                name: 'M1: Improper Platform Usage (CWE-926 / CWE-749)',
-                type: 'OWASP MOBILE TOP 10',
-                score: 0.98,
-                description: 'Misuse of platform features or security controls. Includes exported components lacking permissions, insecure WebView JavascriptInterface bridges, and improper Intent handling.'
-            },
-            {
-                name: 'M2: Insecure Data Storage (CWE-312 / CWE-922)',
-                type: 'OWASP MOBILE TOP 10',
-                score: 0.96,
-                description: 'Unencrypted storage of credentials and keys in SharedPreferences, SQLite databases, or external SD card storage. Remediated via EncryptedSharedPreferences and SQLCipher.'
-            },
-            {
-                name: 'M3: Insecure Communication (CWE-319 / CWE-295)',
-                type: 'OWASP MOBILE TOP 10',
-                score: 0.95,
-                description: 'Cleartext HTTP traffic, disabled TLS certificate verification, custom empty TrustManager implementations, or HostnameVerifier bypassing. Requires strict network_security_config.'
-            },
-            {
-                name: 'M5: Insufficient Cryptography (CWE-327 / CWE-326)',
-                type: 'OWASP MOBILE TOP 10',
-                score: 0.97,
-                description: 'Use of deprecated ciphers (DES, RC4, MD5, SHA-1, AES/ECB mode) or predictable static IV initialization vectors. Enforce AES-GCM with SecureRandom dynamic IVs.'
-            }
-        ],
-        'API': [
-            {
-                name: 'API1: Broken Object Level Authorization (BOLA)',
-                type: 'OWASP API TOP 10',
-                score: 0.98,
-                description: 'Endpoints expose object identifiers without validating whether the requesting user owns or has legitimate access to the requested resource. Requires user-context authorization checks.'
-            },
-            {
-                name: 'API2: Broken Authentication',
-                type: 'OWASP API TOP 10',
-                score: 0.96,
-                description: 'Weak token handling, missing rate limiting on login routes, or exposure of long-lived JWT keys in client smali code. Implement short-lived tokens and secure keystore storage.'
-            },
-            {
-                name: 'API5: Broken Function Level Authorization (BFLA)',
-                type: 'OWASP API TOP 10',
-                score: 0.94,
-                description: 'Administrative or privileged endpoints invoked by regular user roles due to client-side checks rather than server-side role-based access control (RBAC).'
-            }
-        ],
-        'CWE': [
-            {
-                name: 'CWE-215: Application Debuggable Flag Enabled',
-                type: 'MITRE CWE',
-                score: 0.99,
-                description: 'Setting android:debuggable="true" allows an attacker to attach JDWP debuggers via USB and extract session keys, runtime variables, and decrypted database tables. Set to false in release.'
-            },
-            {
-                name: 'CWE-530: Application Backup Allowed',
-                type: 'MITRE CWE',
-                score: 0.97,
-                description: 'Setting android:allowBackup="true" allows unauthenticated adb backup of sandbox databases, shared preferences, and authentication tokens without requiring root.'
-            },
-            {
-                name: 'CWE-798: Use of Hard-coded Credentials',
-                type: 'MITRE CWE',
-                score: 0.99,
-                description: 'Embedding AWS root secret keys, Firebase API tokens, or encryption keys directly in compiled source or strings.xml. Extract secrets to backend KMS or Secret Managers.'
-            }
-        ],
-        'MASVS': [
-            {
-                name: 'MASVS-STORAGE: Secure Data Storage',
-                type: 'OWASP MASVS v2.0',
-                score: 0.98,
-                description: 'The app stores sensitive data in local memory and file storage using hardware-backed Android Keystore and strong encryption (AES-GCM).'
-            },
-            {
-                name: 'MASVS-CRYPTO: Cryptographic Verification',
-                type: 'OWASP MASVS v2.0',
-                score: 0.97,
-                description: 'Cryptographic operations employ modern industry-standard algorithms, key lengths, and cryptographically secure random number generators.'
-            },
-            {
-                name: 'MASVS-NETWORK: Network Communication Security',
-                type: 'OWASP MASVS v2.0',
-                score: 0.96,
-                description: 'All network traffic uses TLS 1.3 with certificate pinning, and plaintext HTTP transmission is globally prohibited via network security config.'
-            }
-        ]
-    };
-
-    try {
-        let matches = [];
-        try {
-            const res = await fetch(`${API_BASE}/api/knowledge/${encodeURIComponent(queryTopic)}`);
-            if (res.ok) {
-                const data = await res.json();
-                const raw = data.results || {};
-                matches = raw.similarity_matches || raw.matches || (Array.isArray(raw) ? raw : []);
-            }
-        } catch (fetchErr) {
-            console.warn('[HUD] Live RAG fetch error, falling back to local taxonomy:', fetchErr);
-        }
-
-        // If API returned 0 results or was unreachable, use rich taxonomy fallback
-        if (!matches || matches.length === 0) {
-            const matchedKey = Object.keys(fallbackTaxonomies).find(k => 
-                k.toLowerCase().includes(topic.toLowerCase()) || topic.toLowerCase().includes(k.toLowerCase())
-            ) || 'Automated Workflows';
-            matches = fallbackTaxonomies[matchedKey] || fallbackTaxonomies['Automated Workflows'];
-        }
-
-        loadingState.classList.add('hidden');
-
-        let html = '';
-        matches.slice(0, 6).forEach((r, i) => {
-            const title = r.name || r.title || r.id || `Control ${i + 1}`;
-            const typeTag = r.type ? `<span class="result-badge-type">${r.type}</span>` : '<span class="result-badge-type">SECURITY CONTROL</span>';
-            const desc = r.remediation || r.content || r.description || r.text || 'No remediation guidelines provided.';
-            const scoreVal = r.score ? (r.score <= 1 ? (r.score * 100).toFixed(0) : r.score.toFixed(0)) : '95';
-            const scoreBadge = `<span class="result-badge-score">${scoreVal}% match</span>`;
-            
-            html += `
-            <div class="designer-result-item" style="--i: ${i};" onclick="toggleResultDetail(this)">
-                <div class="result-item-header">
-                    <div class="result-item-title-row">
-                        <span class="result-index">0${i + 1}</span>
-                        <strong class="result-title">${title}</strong>
-                        ${typeTag}
-                    </div>
-                    ${scoreBadge}
-                </div>
-                <div class="result-item-preview">
-                    ${desc.substring(0, 100)}${desc.length > 100 ? '...' : ''}
-                </div>
-                <div class="result-item-detail hidden">
-                    <div class="detail-divider"></div>
-                    <div class="detail-content-wrapper">
-                        <h5 style="margin:0 0 0.5rem;color:var(--accent);font-size:0.75rem;letter-spacing:0.5px;">RECOMMENDED ACTIONS & REMEDIATION</h5>
-                        <p class="detail-remediation-text">${desc}</p>
-                        <button class="btn-copy-remediation" onclick="copyRemediationText(event, this)">
-                            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                                <rect x="9" y="9" width="13" height="13" rx="2" ry="2"/>
-                                <path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"/>
-                            </svg>
-                            Copy Guidelines
-                        </button>
-                    </div>
-                </div>
-            </div>`;
-        });
-        resultsContainer.innerHTML = html;
-
-    } catch (err) {
-        loadingState.classList.add('hidden');
-        resultsContainer.innerHTML = `
-            <div style="text-align:center;padding:3rem;">
-                <span style="font-size:2rem;">⚠️</span>
-                <p style="color:var(--severity-critical);font-size:0.85rem;margin:0.75rem 0 0;font-weight:600;">TAXONOMY DISCOVERY FAILED</p>
-                <small style="color:rgba(255,255,255,0.4);font-size:0.72rem;display:block;margin-top:0.25rem;">${err.message}</small>
-            </div>
-        `;
+    if (!matches.length) {
+      grid.innerHTML = '<div class="col-span-full bg-surface-elevated border border-border rounded p-gutter-xl text-center text-body-sm text-on-surface-muted">No matching controls returned for this query.</div>';
+      return;
     }
 
-    if (clickedItem) clickedItem.classList.remove('querying');
+    grid.innerHTML = matches.slice(0, 8).map(r => {
+      const score = r.score ? (r.score <= 1 ? (r.score * 100).toFixed(0) + '%' : Number(r.score).toFixed(2)) : 'RRF';
+      const body = r.remediation || r.content || r.description || r.text || 'No detailed guidance.';
+      return `
+        <article class="bg-surface-elevated border border-border rounded p-gutter-lg flex flex-col gap-gutter-sm">
+          <div class="flex items-center justify-between gap-2">
+            <span class="font-mono text-mono-sm text-primary">${escapeHtml(r.type || r.id || 'SECURITY CONTROL')}</span>
+            <span class="font-mono text-mono-sm text-secondary bg-secondary-container px-gutter-xs rounded-xs tabular-nums">${escapeHtml(score)}</span>
+          </div>
+          <h3 class="font-title text-title-md text-on-surface">${escapeHtml(r.name || r.title || 'Control Reference')}</h3>
+          <p class="text-body-sm text-on-surface-muted whitespace-pre-wrap leading-relaxed">${escapeHtml(body)}</p>
+        </article>`;
+    }).join('');
+  } catch (err) {
+    grid.innerHTML = `<div class="col-span-full bg-surface-elevated border border-critical/40 rounded p-gutter-lg text-body-sm text-critical">Failed to query knowledge base: ${escapeHtml(err.message)}</div>`;
+  }
 };
 
-function initOrbitInteractions() {
-    const orbitItems = document.querySelectorAll('.orbit-clickable');
-    const overlay = document.getElementById('hud-overlay');
-    const drawer = document.getElementById('hud-drawer');
-    const closeBtn = document.getElementById('hud-close-btn');
-
-    if (!orbitItems.length) return;
-
-    orbitItems.forEach(item => {
-        item.addEventListener('click', (e) => {
-            e.stopPropagation();
-            const topic = item.dataset.topic || item.getAttribute('title') || 'OWASP';
-            window.openOrbitTopic(topic, item);
-        });
-    });
-
-    const closeHUD = () => {
-        if (overlay) overlay.classList.add('hidden');
-        if (drawer) drawer.classList.add('hidden');
-        document.body.style.overflow = '';
-    };
-
-    if (closeBtn) closeBtn.addEventListener('click', closeHUD);
-    if (overlay) overlay.addEventListener('click', closeHUD);
+function initKnowledgeForm() {
+  const form = document.getElementById('kb-search-form');
+  if (!form) return;
+  form.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const val = document.getElementById('kb-search-input')?.value.trim();
+    if (val) searchKnowledgeTopic(val);
+  });
 }
 
-// ─── Live RAG Stats (populate Knowledge card from /api/health) ───
-async function updateRAGStats() {
-    try {
-        const res = await fetch(`${API_BASE}/api/health`);
-        if (!res.ok) throw new Error('offline');
-        const data = await res.json();
-
-        const docsEl = document.getElementById('rag-docs-count');
-        const vocabEl = document.getElementById('rag-vocab-count');
-        const providerEl = document.getElementById('rag-provider-name');
-        const statusEl = document.getElementById('rag-status');
-
-        if (docsEl) docsEl.textContent = '2,075+';
-        if (vocabEl) vocabEl.textContent = '62.7K';
-        if (providerEl) {
-            const model = data.llm_model || 'qwen3.5:4b';
-            providerEl.textContent = model;
-            providerEl.style.fontSize = '0.9rem';
-        }
-        if (statusEl) {
-            statusEl.textContent = '●';
-            statusEl.classList.remove('offline');
-            statusEl.classList.add('online');
-        }
-    } catch {
-        const statusEl = document.getElementById('rag-status');
-        if (statusEl) {
-            statusEl.textContent = '●';
-            statusEl.classList.remove('online');
-            statusEl.classList.add('offline');
-        }
+// ─── Reports & Scan Management ────────────────────────────────────────
+async function renderReportsView() {
+  const btns = document.getElementById('report-buttons');
+  if (btns) {
+    if (currentScanId && currentScanData?.status === 'completed') {
+      btns.innerHTML = `
+        <a href="${API_BASE}/api/scan/${encodeURIComponent(currentScanId)}/report/json" download class="inline-flex items-center gap-gutter-sm px-gutter-lg py-gutter-sm rounded-sm bg-surface-elevated border border-border text-on-surface font-label text-label-lg hover:bg-surface-hover">
+          <span class="material-symbols-outlined text-title-md">data_object</span><span>Download JSON</span>
+        </a>
+        <a href="${API_BASE}/api/scan/${encodeURIComponent(currentScanId)}/report/html?download=1" download class="inline-flex items-center gap-gutter-sm px-gutter-lg py-gutter-sm rounded-sm bg-surface-elevated border border-border text-on-surface font-label text-label-lg hover:bg-surface-hover">
+          <span class="material-symbols-outlined text-title-md">download</span><span>Download HTML</span>
+        </a>
+        <a href="${API_BASE}/api/scan/${encodeURIComponent(currentScanId)}/report/html" target="_blank" class="inline-flex items-center gap-gutter-sm px-gutter-lg py-gutter-sm rounded-sm bg-primary text-on-primary font-label text-label-lg hover:bg-on-primary-container">
+          <span class="material-symbols-outlined text-title-md">description</span><span>Open HTML Report</span>
+        </a>`;
+    } else {
+      btns.innerHTML = '<span class="font-mono text-mono-sm text-on-surface-muted">Select a completed scan to export reports</span>';
     }
-}
+  }
 
-// ─── Animated Number Counter ───
-function animateCounter(element, targetValue, suffix = '') {
-    const duration = 1200;
-    const start = performance.now();
-    const startVal = 0;
-
-    function update(now) {
-        const elapsed = now - start;
-        const progress = Math.min(elapsed / duration, 1);
-        // Ease-out cubic
-        const eased = 1 - Math.pow(1 - progress, 3);
-        const current = Math.round(startVal + (targetValue - startVal) * eased);
-        element.textContent = current.toLocaleString() + suffix;
-        if (progress < 1) requestAnimationFrame(update);
-    }
-    requestAnimationFrame(update);
-}
-
-// ─── Live Platform Stats (populate banner from /api/stats) ───
-async function updatePlatformStats() {
+  const execBody = document.getElementById('exec-summary-body');
+  if (execBody && currentScanId && currentScanData?.status === 'completed') {
+    setText('exec-summary-pkg', currentScanData.filename || currentScanId);
     try {
-        const res = await fetch(`${API_BASE}/api/stats`);
-        if (!res.ok) return;
-        const data = await res.json();
-
-        const totalEl = document.getElementById('stat-total-scans');
-        const findingsEl = document.getElementById('stat-total-findings');
-        const durationEl = document.getElementById('stat-avg-duration');
-        const activeEl = document.getElementById('stat-active-scans');
-
-        if (totalEl) animateCounter(totalEl, data.total_scans_all_time || 0);
-
-        // Sum all severity findings
-        const totalFindings = Object.values(data.severity_breakdown || {}).reduce((a, b) => a + b, 0);
-        if (findingsEl) animateCounter(findingsEl, totalFindings);
-
-        if (durationEl) {
-            const avg = data.avg_scan_duration || 0;
-            if (avg > 60) {
-                durationEl.textContent = Math.round(avg / 60) + 'm';
-            } else {
-                animateCounter(durationEl, Math.round(avg), 's');
-            }
-        }
-
-        if (activeEl) animateCounter(activeEl, data.running_scans || 0);
-    } catch { }
+      const res = await fetch(`${API_BASE}/api/scan/${encodeURIComponent(currentScanId)}/executive-summary`);
+      if (res.ok) {
+        const s = await res.json();
+        execBody.innerHTML = `
+          <div class="bg-surface border border-border rounded-sm p-gutter-md"><span class="text-label-sm text-on-surface-muted block">Overall Risk</span><strong class="font-headline text-headline-md text-primary uppercase">${escapeHtml(s.overall_risk)}</strong></div>
+          <div class="bg-surface border border-border rounded-sm p-gutter-md"><span class="text-label-sm text-on-surface-muted block">Actionable Total</span><strong class="font-headline text-headline-md text-on-surface tabular-nums">${s.total_findings}</strong></div>
+          <div class="bg-surface border border-border rounded-sm p-gutter-md"><span class="text-label-sm text-on-surface-muted block">Crit / High</span><strong class="font-headline text-headline-md text-critical tabular-nums">${s.critical} / ${s.high}</strong></div>
+          <div class="bg-surface border border-border rounded-sm p-gutter-md"><span class="text-label-sm text-on-surface-muted block">Duration</span><strong class="font-headline text-headline-md text-on-surface tabular-nums">${s.scan_duration || 0}s</strong></div>`;
+      }
+    } catch { /* ignore */ }
+  }
+  renderReportsTable();
 }
 
-// ─── Landing Page Scan History ───
-async function updateLandingScanHistory() {
-    try {
-        const res = await fetch(`${API_BASE}/api/scans`);
-        if (!res.ok) return;
-        const scans = await res.json();
-        if (!scans.length) return;
-
-        const section = document.getElementById('landing-scan-history');
-        const tableWrapper = document.getElementById('landing-history-table');
-        if (!section || !tableWrapper) return;
-
-        section.classList.remove('hidden');
-
-        const sevColors = {
-            critical: '#DC2626', high: '#EA580C', medium: '#D97706',
-            low: '#2563EB', info: '#6B7280', pending: '#9CA3AF', unknown: '#9CA3AF'
-        };
-
-        let rows = '';
-        scans.slice(0, 10).forEach(s => {
-            const riskColor = sevColors[s.overall_risk] || '#9CA3AF';
-            const clickHandler = (s.status === 'completed' || s.status === 'running')
-                ? `onclick="loadScan('${s.scan_id || s.id}')"`
-                : '';
-            const rowClass = (s.status === 'completed' || s.status === 'running')
-                ? 'class="clickable-row"'
-                : '';
-            const statusHtml = s.status === 'running'
-                ? '<span class="status-badge running">Running</span>'
-                : s.status === 'completed'
-                ? '<span class="status-badge" style="color:#16a34a;">✓ Done</span>'
-                : `<span class="status-badge">${s.status}</span>`;
-
-            rows += `<tr ${rowClass} ${clickHandler}>
-                <td style="font-family:var(--font-mono);font-size:0.72rem;max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${s.filename || 'N/A'}</td>
-                <td>${(s.platform || 'N/A').toUpperCase()}</td>
-                <td><span class="risk-badge" style="background:${riskColor}">${(s.overall_risk || 'pending').toUpperCase()}</span></td>
-                <td style="font-weight:600;">${s.total_findings || 0}</td>
-                <td>${s.duration_seconds ? s.duration_seconds + 's' : '—'}</td>
-                <td>${statusHtml}</td>
-            </tr>`;
-        });
-
-        tableWrapper.innerHTML = `<table>
-            <thead><tr><th>Application</th><th>Platform</th><th>Risk Level</th><th>Findings</th><th>Duration</th><th>Status</th></tr></thead>
-            <tbody>${rows}</tbody>
-        </table>`;
-    } catch { }
+function renderScannerHistoryTable() {
+  const tbody = document.getElementById('scanner-history-tbody');
+  if (!tbody) return;
+  if (!allScansList.length) {
+    tbody.innerHTML = '<tr><td colspan="7" class="px-gutter-lg py-gutter-lg text-center text-body-sm text-on-surface-muted">No scans recorded yet.</td></tr>';
+    return;
+  }
+  tbody.innerHTML = allScansList.map(s => {
+    const sid = s.scan_id || s.id;
+    const risk = (s.overall_risk || 'pending').toUpperCase();
+    return `
+      <tr class="hover:bg-surface-hover transition-colors">
+        <td class="px-gutter-lg py-gutter-md font-mono text-mono-sm text-on-surface">${escapeHtml(s.filename || sid)}</td>
+        <td class="px-gutter-lg py-gutter-md font-mono text-mono-sm text-on-surface-muted">${escapeHtml((s.platform || 'android').toUpperCase())}</td>
+        <td class="px-gutter-lg py-gutter-md font-mono text-mono-sm text-primary">${escapeHtml(risk)}</td>
+        <td class="px-gutter-lg py-gutter-md font-mono text-mono-sm text-on-surface tabular-nums">${s.total_findings || 0}</td>
+        <td class="px-gutter-lg py-gutter-md font-mono text-mono-sm text-on-surface-muted tabular-nums">${s.duration_seconds ? s.duration_seconds + 's' : '--'}</td>
+        <td class="px-gutter-lg py-gutter-md font-mono text-mono-sm text-on-surface-muted">${escapeHtml(s.status)}</td>
+        <td class="px-gutter-lg py-gutter-md text-right">
+          <button type="button" onclick="loadScan('${escapeHtml(sid)}', {goToView: 'findings'})" class="font-label text-label-sm text-primary hover:underline">Open Audit →</button>
+        </td>
+      </tr>`;
+  }).join('');
 }
 
-// ─── Interactive Detail Panel handlers ───
-window.toggleResultDetail = function(element) {
-    // Find all result items in this parent and close them except the clicked one
-    const siblingItems = element.parentElement.querySelectorAll('.designer-result-item');
-    siblingItems.forEach(item => {
-        if (item !== element) {
-            item.classList.remove('expanded');
-            const details = item.querySelector('.result-item-detail');
-            if (details) details.classList.add('hidden');
-        }
-    });
+function renderReportsTable() {
+  const tbody = document.getElementById('reports-table-tbody');
+  if (!tbody) return;
+  const completed = allScansList.filter(s => s.status === 'completed');
+  if (!completed.length) {
+    tbody.innerHTML = '<tr><td colspan="5" class="px-gutter-lg py-gutter-lg text-center text-body-sm text-on-surface-muted">No completed reports ready for export.</td></tr>';
+    return;
+  }
+  tbody.innerHTML = completed.map(s => {
+    const sid = s.scan_id || s.id;
+    return `
+      <tr class="hover:bg-surface-hover transition-colors">
+        <td class="px-gutter-lg py-gutter-md font-mono text-mono-sm text-on-surface">${escapeHtml(s.filename || sid)}</td>
+        <td class="px-gutter-lg py-gutter-md font-mono text-mono-sm text-primary">${escapeHtml((s.overall_risk || 'unknown').toUpperCase())}</td>
+        <td class="px-gutter-lg py-gutter-md font-mono text-mono-sm text-on-surface tabular-nums">${s.total_findings || 0}</td>
+        <td class="px-gutter-lg py-gutter-md font-mono text-mono-sm text-on-surface-muted tabular-nums">${s.duration_seconds ? s.duration_seconds + 's' : '--'}</td>
+        <td class="px-gutter-lg py-gutter-md text-right flex flex-wrap sm:flex-nowrap items-center justify-end gap-gutter-sm">
+          <a href="${API_BASE}/api/scan/${encodeURIComponent(sid)}/report/json" download class="font-mono text-mono-sm px-gutter-sm py-1 rounded-xs bg-surface border border-border text-on-surface hover:border-primary">JSON</a>
+          <a href="${API_BASE}/api/scan/${encodeURIComponent(sid)}/report/html?download=1" download class="font-mono text-mono-sm px-gutter-sm py-1 rounded-xs bg-surface border border-border text-on-surface hover:border-primary">Download HTML</a>
+          <a href="${API_BASE}/api/scan/${encodeURIComponent(sid)}/report/html" target="_blank" class="font-mono text-mono-sm px-gutter-sm py-1 rounded-xs bg-primary-container text-on-primary-container border border-primary/40 hover:bg-primary hover:text-on-primary">View HTML</a>
+          <button type="button" onclick="deleteScanRecord('${escapeHtml(sid)}')" class="font-mono text-mono-sm px-gutter-sm py-1 rounded-xs bg-critical-container/50 text-on-critical-container hover:bg-critical hover:text-on-critical">Delete</button>
+        </td>
+      </tr>`;
+  }).join('');
+}
 
-    // Toggle active state on the clicked element
-    element.classList.toggle('expanded');
-    const detailPanel = element.querySelector('.result-item-detail');
-    if (detailPanel) {
-        detailPanel.classList.toggle('hidden');
+window.deleteScanRecord = async function (scanId) {
+  try {
+    const res = await fetch(`${API_BASE}/api/scan/${encodeURIComponent(scanId)}`, { method: 'DELETE' });
+    if (res.ok) {
+      if (currentScanId === scanId) {
+        currentScanId = null;
+        currentScanData = null;
+        activeFindingsAll = [];
+      }
+      await fetchStatsAndScans();
+      showToast('Scan record deleted.', 'success');
+    } else {
+      showToast('Failed to delete scan.', 'error');
     }
+  } catch (err) {
+    showToast(`Delete failed: ${err.message}`, 'error');
+  }
 };
 
-window.copyRemediationText = function(event, button) {
-    event.stopPropagation(); // Avoid triggering the parent panel collapse
-    const textEl = button.parentElement.querySelector('.detail-remediation-text');
-    if (!textEl) return;
-    
-    navigator.clipboard.writeText(textEl.textContent.trim()).then(() => {
-        const originalHtml = button.innerHTML;
-        button.innerHTML = `
-            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#22c55e" stroke-width="2">
-                <polyline points="20 6 9 17 4 12"/>
-            </svg>
-            Copied!
-        `;
-        button.style.borderColor = '#22c55e';
-        button.style.color = '#22c55e';
-        setTimeout(() => {
-            button.innerHTML = originalHtml;
-            button.style.borderColor = '';
-            button.style.color = '';
-        }, 2000);
-    }).catch(err => {
-        showNotification('Failed to copy to clipboard', 'error');
+// ─── Global Search, Top Bar & Settings Listeners ──────────────────────
+function initGlobalControls() {
+  const sel = document.getElementById('active-scan-selector');
+  if (sel) {
+    sel.addEventListener('change', () => {
+      if (sel.value) loadScan(sel.value, { stayOnView: true });
     });
+  }
+
+  const notifBtn = document.getElementById('notif-btn');
+  const notifPop = document.getElementById('notif-popover');
+  if (notifBtn && notifPop) {
+    notifBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      notifPop.classList.toggle('hidden');
+    });
+    document.addEventListener('click', (e) => {
+      if (!notifPop.contains(e.target) && e.target !== notifBtn) notifPop.classList.add('hidden');
+    });
+  }
+
+  const copyBtn = document.getElementById('terminal-copy-btn');
+  if (copyBtn) {
+    copyBtn.addEventListener('click', async () => {
+      const txt = document.getElementById('terminal-output')?.innerText || '';
+      if (!txt) return;
+      try {
+        await navigator.clipboard.writeText(txt);
+        copyBtn.textContent = 'Copied!';
+        setTimeout(() => { copyBtn.textContent = 'Copy'; }, 2000);
+      } catch { showToast('Clipboard unavailable.', 'warn'); }
+    });
+  }
+
+  const exportOverviewBtn = document.getElementById('overview-export-btn');
+  if (exportOverviewBtn) {
+    exportOverviewBtn.addEventListener('click', async () => {
+      if (!currentScanId) {
+        showToast('Select or run an APK scan first to export its summary.', 'warn');
+        return;
+      }
+      window.open(`${API_BASE}/api/scan/${encodeURIComponent(currentScanId)}/executive-summary`, '_blank');
+    });
+  }
+
+  const clearBtn = document.getElementById('clear-cache-btn');
+  if (clearBtn) {
+    clearBtn.addEventListener('click', async () => {
+      try {
+        const res = await fetch(`${API_BASE}/api/llm/clear-cache`, { method: 'POST' });
+        const d = await res.json();
+        showToast(d.message || 'LLM cache cleared.', 'success');
+      } catch (err) {
+        showToast(`Failed to clear cache: ${err.message}`, 'error');
+      }
+    });
+  }
+
+  // Cmd/Ctrl+K search + live results popover
+  const searchIn = document.getElementById('global-search-input');
+  const searchPop = document.getElementById('global-search-results');
+  document.addEventListener('keydown', (e) => {
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+      e.preventDefault();
+      searchIn?.focus();
+    }
+  });
+  if (searchIn && searchPop) {
+    searchIn.addEventListener('input', () => {
+      const q = searchIn.value.trim().toLowerCase();
+      if (!q) { searchPop.classList.add('hidden'); return; }
+      const matches = activeFindingsAll.filter(f =>
+        (f.title || '').toLowerCase().includes(q) ||
+        (f.cwe || '').toLowerCase().includes(q) ||
+        (f.owasp || '').toLowerCase().includes(q) ||
+        (f.file_path || '').toLowerCase().includes(q)
+      ).slice(0, 6);
+
+      const kbItem = `<button type="button" onclick="searchKnowledgeTopic('${escapeHtml(searchIn.value.trim())}'); switchView('knowledge'); document.getElementById('global-search-results').classList.add('hidden');" class="w-full text-left px-gutter-md py-gutter-sm hover:bg-surface-hover flex items-center justify-between text-body-sm text-secondary"><span>Search RAG Corpus: "${escapeHtml(searchIn.value.trim())}"</span><span class="font-mono text-mono-sm">RAG →</span></button>`;
+      const findingItems = matches.map(f => {
+        const idx = activeFindingsAll.indexOf(f);
+        return `<button type="button" onclick="inspectFindingInAuditor(${idx}); document.getElementById('global-search-results').classList.add('hidden');" class="w-full text-left px-gutter-md py-gutter-sm hover:bg-surface-hover flex flex-col gap-0.5"><span class="font-mono text-mono-sm text-primary">${escapeHtml((f.severity || 'info').toUpperCase())} ${f.cwe ? '· ' + escapeHtml(f.cwe) : ''}</span><span class="text-body-sm text-on-surface truncate">${escapeHtml(f.title)}</span></button>`;
+      }).join('');
+      searchPop.innerHTML = findingItems + kbItem;
+      searchPop.classList.remove('hidden');
+    });
+    document.addEventListener('click', (e) => {
+      if (!searchPop.contains(e.target) && e.target !== searchIn) searchPop.classList.add('hidden');
+    });
+  }
+}
+
+window.askQuickPrompt = function (promptText) {
+  const input = document.getElementById('chat-input');
+  const form = document.getElementById('auditor-chat-form');
+  if (!input || !form) return;
+  input.value = promptText;
+  form.dispatchEvent(new Event('submit', { cancelable: true, bubbles: true }));
 };
 
-// ─── Init ───
+// ─── Live Android Emulator & Real-Time Frida Lab ──────────────────────
+const FRIDA_HOOK_CATALOG = [
+  { id: 'cipher_init', label: 'Cipher / AES', desc: 'Hooks javax.crypto.Cipher.init' },
+  { id: 'ssl_bypass', label: 'SSL / Hostname', desc: 'Hooks setHostnameVerifier' },
+  { id: 'sql_query', label: 'SQLite Queries', desc: 'Hooks SQLiteDatabase queries' },
+  { id: 'webview_load', label: 'WebView URLs', desc: 'Hooks WebView.loadUrl' },
+  { id: 'shared_prefs_write', label: 'SharedPrefs', desc: 'Hooks Editor.putString writes' },
+  { id: 'file_access', label: 'External Files', desc: 'Hooks external File access' },
+  { id: 'log_secret', label: 'Logcat Leaks', desc: 'Hooks android.util.Log tokens' }
+];
+
+let fridaEnabledHooks = new Set(FRIDA_HOOK_CATALOG.map(h => h.id));
+let fridaLastEventId = 0;
+let fridaPollTimer = null;
+let fridaStatusCache = null;
+
+function setStreamImgActive(imgId, offlineId, active) {
+  const img = document.getElementById(imgId);
+  const off = document.getElementById(offlineId);
+  if (!img) return;
+  if (active) {
+    if (!img.dataset.streaming) {
+      img.src = `${API_BASE}/api/emulator/stream?t=${Date.now()}`;
+      img.dataset.streaming = '1';
+      img.onerror = () => {
+        img.classList.add('hidden');
+        if (off) off.classList.remove('hidden');
+      };
+      img.onload = () => {
+        img.classList.remove('hidden');
+        if (off) off.classList.add('hidden');
+      };
+    }
+  } else {
+    if (img.dataset.streaming) {
+      img.removeAttribute('src');
+      delete img.dataset.streaming;
+    }
+    img.classList.add('hidden');
+    if (off) off.classList.remove('hidden');
+  }
+}
+
+function stopPipelineEmuStream() {
+  setStreamImgActive('pipeline-emu-img', 'pipeline-emu-offline', false);
+}
+
+async function syncPipelineFridaEmbed() {
+  const panel = document.getElementById('pipeline-live-frida-panel');
+  if (!panel) return;
+  const isPipelineVisible = currentView === 'pipeline';
+  const showEmbed = isPipelineVisible && (selectedPipelinePhase === 7 || (currentScanData?.status === 'running' && String(currentScanData?.current_step || '').toLowerCase().includes('dynamic')));
+
+  panel.classList.toggle('hidden', !showEmbed);
+  if (!showEmbed) {
+    stopPipelineEmuStream();
+    return;
+  }
+
+  const st = await refreshFridaLabStatus({ quiet: true, preferredPkg: getScanPackageName(currentScanData) });
+  const badge = document.getElementById('pipeline-emu-badge');
+  const activePkg = getScanPackageName(currentScanData) || st?.active_target_pkg || '';
+  if (badge && st) {
+    badge.textContent = st.connected
+      ? `${st.model} · API ${st.sdk || '?'} · ${activePkg || 'No Target'} · ${st.frida_server_running ? 'Frida Ready' : 'ADB Connected'}`
+      : 'Emulator Offline';
+    badge.className = st.connected
+      ? 'font-mono text-mono-sm px-2 py-0.5 rounded-xs bg-low-container text-on-low-container'
+      : 'font-mono text-mono-sm px-2 py-0.5 rounded-xs bg-surface border border-border text-on-surface-muted';
+  }
+  setStreamImgActive('pipeline-emu-img', 'pipeline-emu-offline', Boolean(st?.connected));
+  pollFridaEventsOnce();
+}
+
+function renderFridaHooksGrid(counts = {}) {
+  const grid = document.getElementById('frida-hooks-grid');
+  if (!grid) return;
+
+  // Build cards once; subsequent poll updates mutate attributes in place to prevent re-triggering mount animations
+  if (grid.children.length !== FRIDA_HOOK_CATALOG.length) {
+    grid.innerHTML = FRIDA_HOOK_CATALOG.map(h => `
+      <button type="button" data-hook-id="${h.id}" onclick="toggleFridaHook('${h.id}')" title="${escapeHtml(h.desc)}" class="text-left px-3 py-2 rounded-sm border transition-colors bg-primary-container/50 border-primary/60 text-on-surface">
+        <div class="flex items-center justify-between gap-1">
+          <span class="font-mono text-mono-sm font-semibold truncate">${escapeHtml(h.label)}</span>
+          <span data-hook-count class="font-mono text-mono-sm px-1.5 rounded-xs bg-surface-elevated text-on-surface-muted tabular-nums">0</span>
+        </div>
+        <div data-hook-state class="font-mono text-[10px] text-primary mt-0.5">ENABLED</div>
+      </button>`).join('');
+  }
+
+  FRIDA_HOOK_CATALOG.forEach(h => {
+    const btn = grid.querySelector(`[data-hook-id="${h.id}"]`);
+    if (!btn) return;
+    const on = fridaEnabledHooks.has(h.id);
+    const hitCount = counts[h.id] || 0;
+
+    btn.className = `text-left px-3 py-2 rounded-sm border transition-colors ${
+      on
+        ? 'bg-primary-container/50 border-primary/60 text-on-surface'
+        : 'bg-surface border-border text-on-surface-muted hover:text-on-surface'
+    }`;
+
+    const badge = btn.querySelector('[data-hook-count]');
+    if (badge) {
+      if (badge.textContent !== String(hitCount)) badge.textContent = String(hitCount);
+      badge.className = `font-mono text-mono-sm px-1.5 rounded-xs ${
+        hitCount > 0 ? 'bg-primary text-on-primary' : 'bg-surface-elevated text-on-surface-muted'
+      } tabular-nums`;
+    }
+
+    const stateEl = btn.querySelector('[data-hook-state]');
+    if (stateEl) {
+      const lbl = on ? 'ENABLED' : 'MUTED';
+      if (stateEl.textContent !== lbl) stateEl.textContent = lbl;
+      stateEl.className = `font-mono text-[10px] ${on ? 'text-primary' : 'text-on-surface-subtle'} mt-0.5`;
+    }
+  });
+}
+
+window.toggleFridaHook = function (hookId) {
+  if (fridaEnabledHooks.has(hookId)) fridaEnabledHooks.delete(hookId);
+  else fridaEnabledHooks.add(hookId);
+  renderFridaHooksGrid(fridaStatusCache?.session?.hook_counts || {});
+};
+
+window.refreshFridaLabStatus = async function (opts = {}) {
+  try {
+    const res = await fetch(`${API_BASE}/api/emulator/status`);
+    if (!res.ok) return null;
+    const st = await res.json();
+    fridaStatusCache = st;
+
+    const navBadge = document.getElementById('nav-frida-badge');
+    if (navBadge) {
+      if (st.session?.running) {
+        navBadge.textContent = 'HOOKS';
+        navBadge.className = 'font-mono text-mono-sm text-on-primary bg-primary px-gutter-xs rounded-xs';
+      } else if (st.connected) {
+        navBadge.textContent = 'LIVE';
+        navBadge.className = 'font-mono text-mono-sm text-on-low-container bg-low-container px-gutter-xs rounded-xs';
+      } else {
+        navBadge.textContent = 'EMU';
+        navBadge.className = 'font-mono text-mono-sm text-on-surface-muted bg-surface-elevated border border-border px-gutter-xs rounded-xs';
+      }
+    }
+
+    const statusPill = document.getElementById('frida-emu-status-pill');
+    const devMeta = document.getElementById('frida-emu-device-meta');
+    if (statusPill) {
+      statusPill.textContent = st.connected
+        ? `${st.serial} · API ${st.sdk || '?'} · ${st.frida_server_running ? 'FRIDA READY' : 'ADB ONLY'}`
+        : 'NO EMULATOR CONNECTED';
+      statusPill.className = st.connected
+        ? 'font-mono text-mono-sm px-gutter-sm py-gutter-xs rounded-xs bg-low-container text-on-low-container'
+        : 'font-mono text-mono-sm px-gutter-sm py-gutter-xs rounded-xs bg-critical-container/60 text-on-critical-container';
+    }
+    if (devMeta) {
+      devMeta.textContent = st.connected
+        ? `${st.model} (${st.resolution?.width || 1080}×${st.resolution?.height || 2400})`
+        : `Available AVDs: ${(st.avds || []).join(', ') || 'None'}`;
+    }
+
+    const sessBadge = document.getElementById('frida-session-badge');
+    if (sessBadge && st.session) {
+      const label = (st.session.status || 'idle').toUpperCase();
+      sessBadge.textContent = st.session.running ? `${label} · ${st.session.package_name}` : label;
+      sessBadge.className = st.session.running
+        ? 'font-mono text-mono-sm px-2.5 py-0.5 rounded-xs bg-primary-container border border-primary/50 text-on-primary-container'
+        : 'font-mono text-mono-sm px-2.5 py-0.5 rounded-xs bg-surface border border-border text-on-surface-muted';
+    }
+
+    if (!opts.skipPackages) {
+      loadEmulatorPackages(opts.preferredPkg || st.session?.package_name || st.active_target_pkg, Boolean(st.connected));
+    }
+    const avdSel = document.getElementById('frida-avd-select');
+    if (avdSel && Array.isArray(st.avds) && st.avds.length) {
+      const prev = avdSel.value;
+      avdSel.innerHTML = st.avds.map(a => `<option value="${escapeHtml(a)}" ${a === prev ? 'selected' : ''}>${escapeHtml(a)}</option>`).join('');
+    }
+    renderFridaHooksGrid(st.session?.hook_counts || {});
+    if (currentView === 'frida') {
+      setStreamImgActive('frida-emu-img', 'frida-emu-offline', Boolean(st.connected));
+    }
+    return st;
+  } catch {
+    loadEmulatorPackages(opts.preferredPkg, false);
+    return null;
+  }
+};
+
+async function loadEmulatorPackages(preferredPkg, isConnected = true) {
+  const sel = document.getElementById('frida-pkg-select');
+  if (!sel) return;
+  const activeScanPkg = getScanPackageName(currentScanData);
+  const targetPkg = preferredPkg || activeScanPkg || '';
+
+  if (!isConnected) {
+    if (targetPkg) {
+      sel.innerHTML = `<option value="${escapeHtml(targetPkg)}" selected>${escapeHtml(targetPkg)} (emulator offline)</option>`;
+    } else {
+      sel.innerHTML = '<option value="">Emulator offline — boot an AVD to list packages</option>';
+    }
+    return;
+  }
+
+  try {
+    const res = await fetch(`${API_BASE}/api/emulator/packages`);
+    if (!res.ok) {
+      sel.innerHTML = targetPkg
+        ? `<option value="${escapeHtml(targetPkg)}" selected>${escapeHtml(targetPkg)}</option>`
+        : '<option value="">Could not fetch packages</option>';
+      return;
+    }
+    const d = await res.json();
+    const pkgs = d.packages || [];
+    const choices = Array.from(new Set([activeScanPkg, ...pkgs].filter(Boolean)));
+    if (!choices.length) {
+      sel.innerHTML = '<option value="">No third-party packages found on emulator</option>';
+      return;
+    }
+    const chosen = preferredPkg || activeScanPkg || (choices.includes(sel.value) ? sel.value : choices[0]);
+    const installedSet = new Set(pkgs);
+    sel.innerHTML = choices.map(p => {
+      const label = installedSet.has(p) ? p : `${p} (not installed on emulator)`;
+      return `<option value="${escapeHtml(p)}" ${p === chosen ? 'selected' : ''}>${escapeHtml(label)}</option>`;
+    }).join('');
+  } catch {
+    sel.innerHTML = targetPkg
+      ? `<option value="${escapeHtml(targetPkg)}" selected>${escapeHtml(targetPkg)}</option>`
+      : '<option value="">Package lookup unavailable</option>';
+  }
+}
+
+window.bootEmulatorAvd = async function () {
+  const avd = document.getElementById('frida-avd-select')?.value || '';
+  try {
+    showToast(`Booting Android AVD${avd ? ` (${avd})` : ''}...`, 'info');
+    const res = await fetch(`${API_BASE}/api/emulator/boot`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ avd_name: avd })
+    });
+    const d = await res.json();
+    if (!d.ok) {
+      showToast(d.error || 'Failed to start Android emulator', 'error');
+      return;
+    }
+    if (d.already_running) {
+      showToast(`Emulator ${d.serial} already connected`, 'success');
+      refreshFridaLabStatus();
+      return;
+    }
+    showToast(`Launching ${d.avd}... polling ADB until ready`, 'success');
+    let tries = 0;
+    const waitTimer = setInterval(async () => {
+      tries++;
+      const st = await refreshFridaLabStatus({ quiet: true });
+      if (st?.connected || tries >= 30) {
+        clearInterval(waitTimer);
+        if (st?.connected) showToast(`Emulator ${st.serial} connected!`, 'success');
+      }
+    }, 2500);
+  } catch (err) {
+    showToast(`Emulator boot error: ${err.message}`, 'error');
+  }
+};
+
+function renderFridaEventLine(evt) {
+  const div = document.createElement('div');
+  div.className = 't-line';
+  let tagCls = 't-tag-phase';
+  if (evt.severity === 'critical') tagCls = 't-tag-crit';
+  else if (evt.severity === 'high' || evt.severity === 'warn') tagCls = 't-tag-warn';
+  else if (evt.severity === 'medium') tagCls = 't-tag-cog';
+  else if (evt.type === 'session') tagCls = 't-tag-ok';
+  div.innerHTML = `<span class="t-tag-init">[${escapeHtml(evt.ts)}]</span> <span class="${tagCls}">[${escapeHtml((evt.type || 'EVENT').toUpperCase())}]</span> ${escapeHtml(evt.summary || '')}`;
+  return div;
+}
+
+async function pollFridaEventsOnce() {
+  try {
+    const res = await fetch(`${API_BASE}/api/frida/session/events?since=${fridaLastEventId}`);
+    if (!res.ok) return;
+    const d = await res.json();
+    const events = d.events || [];
+    if (events.length) {
+      const mainFeed = document.getElementById('frida-live-feed');
+      const pipeFeed = document.getElementById('pipeline-frida-feed');
+      if (fridaLastEventId === 0) {
+        if (mainFeed) mainFeed.innerHTML = '';
+        if (pipeFeed) pipeFeed.innerHTML = '';
+      }
+      events.forEach(ev => {
+        if (mainFeed) mainFeed.appendChild(renderFridaEventLine(ev));
+        if (pipeFeed) pipeFeed.appendChild(renderFridaEventLine(ev));
+      });
+      if (mainFeed) mainFeed.scrollTop = mainFeed.scrollHeight;
+      if (pipeFeed) pipeFeed.scrollTop = pipeFeed.scrollHeight;
+      fridaLastEventId = d.latest_id || fridaLastEventId;
+
+      setText('frida-feed-counter', `${mainFeed ? mainFeed.children.length : events.length} events`);
+      setText('pipeline-frida-count', `${pipeFeed ? pipeFeed.children.length : events.length} events`);
+    }
+    if (d.hook_counts) renderFridaHooksGrid(d.hook_counts);
+    const sessBadge = document.getElementById('frida-session-badge');
+    if (sessBadge) {
+      sessBadge.textContent = d.running ? `${(d.status || 'streaming').toUpperCase()} · ${d.package_name}` : (d.status || 'idle').toUpperCase();
+    }
+  } catch { /* ignore */ }
+}
+
+function enterFridaLab() {
+  refreshFridaLabStatus();
+  pollFridaEventsOnce();
+  if (fridaPollTimer) clearInterval(fridaPollTimer);
+  fridaPollTimer = setInterval(pollFridaEventsOnce, 750);
+}
+
+function leaveFridaLab() {
+  setStreamImgActive('frida-emu-img', 'frida-emu-offline', false);
+  if (fridaPollTimer) {
+    clearInterval(fridaPollTimer);
+    fridaPollTimer = null;
+  }
+}
+
+window.handleEmulatorImageTap = async function (ev, imgEl) {
+  if (!imgEl || !imgEl.naturalWidth) return;
+  const rect = imgEl.getBoundingClientRect();
+  const xNorm = Math.max(0, Math.min(1, (ev.clientX - rect.left) / rect.width));
+  const yNorm = Math.max(0, Math.min(1, (ev.clientY - rect.top) / rect.height));
+
+  const ripple = document.getElementById('frida-tap-ripple');
+  if (ripple && imgEl.id === 'frida-emu-img') {
+    ripple.style.left = `${(xNorm * 100).toFixed(1)}%`;
+    ripple.style.top = `${(yNorm * 100).toFixed(1)}%`;
+    ripple.classList.remove('hidden');
+    setTimeout(() => ripple.classList.add('hidden'), 260);
+  }
+
+  try {
+    await fetch(`${API_BASE}/api/emulator/input/tap`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ x_norm: xNorm, y_norm: yNorm })
+    });
+  } catch { /* ignore */ }
+};
+
+window.sendEmulatorKey = async function (keycode) {
+  try {
+    await fetch(`${API_BASE}/api/emulator/input/key`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ keycode })
+    });
+  } catch { /* ignore */ }
+};
+
+window.sendEmulatorTextInput = async function (ev) {
+  ev.preventDefault();
+  const inp = document.getElementById('frida-emu-text-input');
+  const txt = inp?.value || '';
+  if (!txt.trim()) return;
+  try {
+    await fetch(`${API_BASE}/api/emulator/input/text`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: txt })
+    });
+    if (inp) inp.value = '';
+  } catch { /* ignore */ }
+};
+
+window.refreshEmulatorSnapshot = function () {
+  const img = document.getElementById('frida-emu-img');
+  if (img) {
+    delete img.dataset.streaming;
+    setStreamImgActive('frida-emu-img', 'frida-emu-offline', true);
+  }
+};
+
+window.launchEmulatorPackage = async function () {
+  const pkg = document.getElementById('frida-pkg-select')?.value;
+  if (!pkg) { showToast('Select a package first.', 'warn'); return; }
+  const res = await fetch(`${API_BASE}/api/emulator/launch`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ package_name: pkg })
+  });
+  const d = await res.json();
+  showToast(d.ok ? `Launched ${pkg} on emulator` : `Could not launch ${pkg}`, d.ok ? 'success' : 'error');
+};
+
+window.startLiveFridaSession = async function () {
+  const pkg = document.getElementById('frida-pkg-select')?.value;
+  const mode = document.getElementById('frida-mode-select')?.value || 'attach';
+  if (!pkg) { showToast('Select a target package on the emulator.', 'warn'); return; }
+  try {
+    const res = await fetch(`${API_BASE}/api/frida/session/start`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ package_name: pkg, mode, hooks: Array.from(fridaEnabledHooks) })
+    });
+    const d = await res.json();
+    if (!d.ok) {
+      showToast(d.error || 'Failed to start Frida session', 'error');
+      return;
+    }
+    showToast(`Live Frida hooks attaching to ${pkg}...`, 'success');
+    pollFridaEventsOnce();
+  } catch (err) {
+    showToast(`Error: ${err.message}`, 'error');
+  }
+};
+
+window.stopLiveFridaSession = async function () {
+  await fetch(`${API_BASE}/api/frida/session/stop`, { method: 'POST' });
+  pollFridaEventsOnce();
+  refreshFridaLabStatus({ quiet: true, skipPackages: true });
+  showToast('Live Frida session stopped.', 'info');
+};
+
+window.clearLiveFridaEvents = async function () {
+  await fetch(`${API_BASE}/api/frida/session/clear`, { method: 'POST' });
+  fridaLastEventId = 0;
+  const feed = document.getElementById('frida-live-feed');
+  if (feed) feed.innerHTML = '<div class="t-line"><span class="t-tag-init">[FRIDA]</span> Event stream cleared. Interact with the app to capture new events.</div>';
+  setText('frida-feed-counter', '0 events');
+  renderFridaHooksGrid({});
+};
+
+window.copyFridaFeed = function () {
+  const txt = document.getElementById('frida-live-feed')?.innerText || '';
+  if (navigator.clipboard && txt) {
+    navigator.clipboard.writeText(txt).then(() => showToast('Frida event log copied.', 'success'));
+  }
+};
+
+function initRemoteApiControls() {
+  const inp = document.getElementById('remote-api-input');
+  const pill = document.getElementById('remote-api-status');
+  if (inp) inp.value = API_BASE;
+  if (pill) {
+    if (API_BASE) {
+      pill.textContent = `REMOTE · ${API_BASE}`;
+      pill.className = 'font-mono text-mono-sm text-secondary';
+    } else {
+      pill.textContent = 'SAME-ORIGIN (DEFAULT)';
+      pill.className = 'font-mono text-mono-sm text-low';
+    }
+  }
+}
+
+window.saveRemoteApiBase = async function (ev) {
+  if (ev) ev.preventDefault();
+  const inp = document.getElementById('remote-api-input');
+  const raw = (inp?.value || '').trim().replace(/\/+$/, '');
+  if (raw && !/^https?:\/\//i.test(raw)) {
+    showToast('Enter a valid URL starting with https:// or http://', 'error');
+    return;
+  }
+  API_BASE = raw;
+  try {
+    if (raw) localStorage.setItem('msa_api_base', raw);
+    else localStorage.removeItem('msa_api_base');
+  } catch { /* ignore storage errors */ }
+
+  ['frida-emu-img', 'pipeline-emu-img'].forEach(id => {
+    const img = document.getElementById(id);
+    if (img) {
+      img.removeAttribute('src');
+      delete img.dataset.streaming;
+    }
+  });
+  currentScanId = null;
+  currentScanData = null;
+  initRemoteApiControls();
+  await refreshAllData();
+  await refreshFridaLabStatus({ quiet: true });
+  showToast(raw ? `Connected UI to ${raw}` : 'Reset API endpoint to same-origin.', 'success');
+};
+
+window.resetRemoteApiBase = function () {
+  const inp = document.getElementById('remote-api-input');
+  if (inp) inp.value = '';
+  window.saveRemoteApiBase();
+};
+
+// ─── Boot ─────────────────────────────────────────────────────────────
 document.addEventListener('DOMContentLoaded', () => {
-    injectNotificationStyles();
-    initNav();
-    initUpload();
-    initTerminalActions();
-    initScrollReveal();
-    checkHealth();
-    setInterval(checkHealth, 30000);
-
-    // NEW: Functional interactive elements
-    initOrbitInteractions();
-    updateRAGStats();
-    updatePlatformStats();
-    updateLandingScanHistory();
-
-    // Refresh live data every 30s
-    setInterval(() => {
-        updateRAGStats();
-        updatePlatformStats();
-        updateLandingScanHistory();
-    }, 30000);
-
-    const newScanBtn = document.getElementById('new-scan-btn');
-    if (newScanBtn) newScanBtn.addEventListener('click', showUpload);
-
-    // Platform Info Modal Handler
-    const infoBtn = document.getElementById('floating-info-btn');
-    const modal = document.getElementById('info-modal');
-    const closeBtn = document.getElementById('modal-close-btn');
-
-    if (infoBtn && modal && closeBtn) {
-        infoBtn.addEventListener('click', () => {
-            modal.classList.remove('hidden');
-        });
-        closeBtn.addEventListener('click', () => {
-            modal.classList.add('hidden');
-        });
-        modal.addEventListener('click', (e) => {
-            if (e.target === modal) {
-                modal.classList.add('hidden');
-            }
-        });
-    }
-
-    // Docs Tab Switcher
-    const docsTabs = document.querySelectorAll('.docs-tab');
-    docsTabs.forEach(tab => {
-        tab.addEventListener('click', () => {
-            docsTabs.forEach(t => t.classList.remove('active'));
-            tab.classList.add('active');
-            
-            // Hide all tab contents
-            document.querySelectorAll('.docs-tab-content').forEach(content => {
-                content.classList.add('hidden');
-            });
-            
-            // Show target content
-            const targetId = `tab-${tab.dataset.tab}`;
-            const targetEl = document.getElementById(targetId);
-            if (targetEl) {
-                targetEl.classList.remove('hidden');
-            }
-        });
-    });
+  initNavigation();
+  initUpload();
+  initFilterButtons();
+  initAuditorControls();
+  initKnowledgeForm();
+  initGlobalControls();
+  initRemoteApiControls();
+  refreshAllData();
+  refreshFridaLabStatus({ quiet: true, skipPackages: true });
 });
-

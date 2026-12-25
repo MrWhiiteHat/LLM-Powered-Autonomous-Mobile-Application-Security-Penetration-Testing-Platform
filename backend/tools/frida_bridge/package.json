@@ -1,0 +1,11 @@
+{
+  "name": "msa-frida-java-bridge",
+  "version": "1.0.0",
+  "private": true,
+  "dependencies": {
+    "buffer": "^6.0.3",
+    "esbuild": "^0.24.2",
+    "frida-java-bridge": "^7.0.0",
+    "process": "^0.11.10"
+  }
+}

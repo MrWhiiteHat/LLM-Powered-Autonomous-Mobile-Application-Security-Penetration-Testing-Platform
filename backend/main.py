@@ -12,13 +12,14 @@ import asyncio
 import logging
 from pathlib import Path
 from datetime import datetime
+import asyncio
 from collections import defaultdict
 from typing import Optional
 
-from fastapi import FastAPI, File, UploadFile, HTTPException, BackgroundTasks, Query
+from fastapi import FastAPI, File, UploadFile, HTTPException, BackgroundTasks, Query, Body
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
-from fastapi.responses import JSONResponse, FileResponse, HTMLResponse
+from fastapi.responses import JSONResponse, FileResponse, HTMLResponse, Response, StreamingResponse
 
 import config
 from config import UPLOAD_DIR, REPORT_DIR, HOST, PORT, DEBUG
@@ -30,6 +31,7 @@ from modules.storage_analysis import StorageAnalyzer
 from modules.network_analysis import NetworkAnalyzer
 from modules.api_testing import APISecurityTester
 from modules.dynamic_analysis import DynamicAnalyzer
+from modules.live_emulator import live_emulator
 from modules.vulnerability_mapper import VulnerabilityMapper
 from modules.risk_assessment import RiskAssessor
 from modules.report_generator import ReportGenerator
@@ -217,11 +219,23 @@ def resolve_scan(scan_id: str) -> Optional[dict]:
             platform = meta.get("platform", "android")
             html_file = json_path.with_suffix(".html")
             findings_count = data.get("risk_assessment", {}).get("total_findings", 0)
+            pkg_name = (
+                data.get("application", {}).get("package_name")
+                or data.get("static_analysis", {}).get("manifest", {}).get("package")
+                or ""
+            )
+            saved_log = data.get("execution_log")
+            restored_log = list(saved_log) if isinstance(saved_log, list) and saved_log else [
+                f"[INIT] Loaded report for {app_name} ({platform})",
+                f"[STATUS] Scan completed with {findings_count} verified findings",
+                f"[REPORT] Reports available at {html_file.name if html_file.exists() else json_path.name}"
+            ]
 
             reconstructed = {
                 "id": scan_id,
                 "scan_id": scan_id,
                 "filename": f"{app_name}.apk" if platform == "android" else f"{app_name}.ipa",
+                "package_name": pkg_name,
                 "platform": platform,
                 "status": "completed",
                 "progress": 100,
@@ -230,11 +244,7 @@ def resolve_scan(scan_id: str) -> Optional[dict]:
                 "completed_at": meta.get("analysis_timestamp", ""),
                 "duration_seconds": data.get("duration_seconds", 0),
                 "file_size_bytes": data.get("application", {}).get("file_size_bytes", 0),
-                "log": [
-                    f"[INIT] Loaded report for {app_name} ({platform})",
-                    f"[STATUS] Scan completed with {findings_count} verified findings",
-                    f"[REPORT] Reports available at {html_file.name if html_file.exists() else json_path.name}"
-                ],
+                "log": restored_log,
                 "results": {
                     **data,
                     "reports": {
@@ -304,11 +314,23 @@ def load_scans_from_reports():
                     
                     html_file = file.with_suffix(".html")
                     findings_count = data.get("risk_assessment", {}).get("total_findings", 0)
+                    pkg_name = (
+                        data.get("application", {}).get("package_name")
+                        or data.get("static_analysis", {}).get("manifest", {}).get("package")
+                        or ""
+                    )
+                    saved_log = data.get("execution_log")
+                    restored_log = list(saved_log) if isinstance(saved_log, list) and saved_log else [
+                        f"[INIT] Loaded report for {app_name} ({platform})",
+                        f"[STATUS] Scan completed with {findings_count} verified findings",
+                        f"[REPORT] Reports available at {html_file.name if html_file.exists() else file.name}"
+                    ]
                     
                     scan_entry = {
                         "id": primary_id,
                         "scan_id": primary_id,
                         "filename": f"{app_name}.apk" if platform == "android" else f"{app_name}.ipa",
+                        "package_name": pkg_name,
                         "platform": platform,
                         "status": "completed",
                         "progress": 100,
@@ -317,11 +339,7 @@ def load_scans_from_reports():
                         "completed_at": meta.get("analysis_timestamp", ""),
                         "duration_seconds": data.get("duration_seconds", 0),
                         "file_size_bytes": data.get("application", {}).get("file_size_bytes", 0),
-                        "log": [
-                            f"[INIT] Loaded report for {app_name} ({platform})",
-                            f"[STATUS] Scan completed with {findings_count} verified findings",
-                            f"[REPORT] Reports available at {html_file.name if html_file.exists() else file.name}"
-                        ],
+                        "log": restored_log,
                         "results": {
                             **data,
                             "reports": {
@@ -505,6 +523,9 @@ def run_full_analysis(scan_id: str, file_path: Path, filename: str, platform: st
     """Execute the 10-step security analysis pipeline."""
     start_time = time.time()
     try:
+        # Clear any unrelated foreground app or standalone Frida session on emulator
+        live_emulator.prepare_for_scan(scan_id=scan_id, force_home=True)
+
         # The RAG index is shared, but an unavailable LLM must only be
         # disabled for the active scan, not for the server lifetime.
         rag.llm_client.reset_scan_state()
@@ -580,6 +601,8 @@ def run_full_analysis(scan_id: str, file_path: Path, filename: str, platform: st
         
         manifest = static_results.get("manifest", {})
         pkg = manifest.get("package", file_path.stem)
+        scans[scan_id]["package_name"] = pkg
+        live_emulator.prepare_for_scan(package_name=pkg, scan_id=scan_id, force_home=False)
         min_sdk = manifest.get("min_sdk", "N/A")
         target_sdk = manifest.get("target_sdk", "N/A")
         add_scan_log(scan_id, f"[MANIFEST] Target Package: {pkg} | Min SDK: {min_sdk} | Target SDK: {target_sdk}")
@@ -722,8 +745,12 @@ def run_full_analysis(scan_id: str, file_path: Path, filename: str, platform: st
         add_scan_log(scan_id, "PHASE 7: Dynamic Runtime Instrumentation & Frida Hooking")
         pkg_name = static_results.get("manifest", {}).get("package", file_path.stem)
         add_scan_log(scan_id, f"[DYNAMIC] Connecting to ADB daemon and Frida-server runtime (Target: {pkg_name})...")
+        def _on_live_frida(payload: dict):
+            evt = live_emulator.push_event(payload, source="pipeline", package_name=pkg_name, scan_id=scan_id)
+            add_scan_log(scan_id, f"  ↳ [FRIDA] [{evt['type'].upper()}] {evt['summary']}")
+
         try:
-            dynamic = DynamicAnalyzer(file_path, package_name=pkg_name)
+            dynamic = DynamicAnalyzer(file_path, package_name=pkg_name, on_frida_event=_on_live_frida)
             dynamic_results = dynamic.analyze()
         except Exception as e:
             add_scan_log(scan_id, f"[DYNAMIC] Error during dynamic analysis: {e}")
@@ -733,7 +760,14 @@ def run_full_analysis(scan_id: str, file_path: Path, filename: str, platform: st
         dyn_findings = dynamic_results.get("findings", [])
         add_scan_log(scan_id, f"[DYNAMIC] Dynamic runtime session executed: {len(dyn_findings)} runtime findings")
         for indicator in dynamic_results.get("runtime_indicators", [])[:4]:
-            add_scan_log(scan_id, f"  ↳ [FRIDA] {indicator}")
+            if isinstance(indicator, dict):
+                if indicator.get("type") == "frida_scripts" and isinstance(indicator.get("scripts"), dict):
+                    msg = f"Frida hook templates generated: {', '.join(indicator['scripts'].keys())}"
+                else:
+                    msg = str(indicator.get("summary") or indicator.get("message") or indicator)
+                add_scan_log(scan_id, f"  ↳ [FRIDA] {msg}")
+            else:
+                add_scan_log(scan_id, f"  ↳ [FRIDA] {indicator}")
         scans[scan_id]["progress"] = 80
 
         # STEP 8: Vulnerability Mapping & Dual-Track RAG + LLM Cognitive Triage
@@ -858,14 +892,18 @@ def run_full_analysis(scan_id: str, file_path: Path, filename: str, platform: st
         add_scan_log(scan_id, "[REPORT] Generating machine-readable JSON security report adhering to standard JSON schema...")
         add_scan_log(scan_id, "[REPORT] Rendering interactive HTML Executive Audit Dashboard with Jinja2...")
 
+        duration = round(time.time() - start_time, 2)
+        scans[scan_id]["package_name"] = pkg_name
         results = {
             "application": {
                 "name": app_name,
                 "filename": filename,
+                "package_name": pkg_name,
                 "platform": platform,
                 "hashes": scans[scan_id]["hashes"],
                 "file_size_bytes": scans[scan_id].get("file_size_bytes", 0),
             },
+            "duration_seconds": duration,
             "static_analysis": {
                 "permissions": static_results.get("permissions", []),
                 "components": static_results.get("components", {}),
@@ -882,30 +920,33 @@ def run_full_analysis(scan_id: str, file_path: Path, filename: str, platform: st
             "network_analysis": network_results.get("network_config", {}),
             "api_analysis": api_results.get("api_analysis", []),
             "dynamic_analysis": dynamic_results.get("runtime_indicators", []),
+            "dynamic_runtime_events": live_emulator.get_scan_events(scan_id),
             "ast_analysis": ast_results.get("ast_stats", {}),
             "decompiled": decompiled_dir is not None,
             "risk_assessment": risk_results,
         }
 
         gen = ReportGenerator(app_name, platform, scan_id=scan_id)
-        json_report = gen.generate_json(results)
         html_report = gen.generate_html(results)
 
+        add_scan_log(scan_id, f"[REPORT] Reports successfully exported to {html_report}")
+        add_scan_log(scan_id, f"COMPLETE: Autonomous security penetration audit finished in {duration}s")
+        add_scan_log(scan_id, f"[STATUS] Final Verdict: {verified_count} verified vulnerabilities ({fp_count} false alarms suppressed)")
+
+        # Persist complete execution log into JSON report before marking completed
+        results["execution_log"] = list(scans[scan_id]["log"])
+        json_report = gen.generate_json(results)
         results["reports"] = {
             "json": str(json_report),
             "html": str(html_report),
         }
 
-        duration = round(time.time() - start_time, 2)
         scans[scan_id]["results"] = results
-        scans[scan_id]["status"] = "completed"
-        scans[scan_id]["progress"] = 100
-        scans[scan_id]["current_step"] = "Complete"
         scans[scan_id]["completed_at"] = datetime.now().isoformat()
         scans[scan_id]["duration_seconds"] = duration
-        add_scan_log(scan_id, f"[REPORT] Reports successfully exported to {results['reports']['html']}")
-        add_scan_log(scan_id, f"COMPLETE: Autonomous security penetration audit finished in {duration}s")
-        add_scan_log(scan_id, f"[STATUS] Final Verdict: {verified_count} verified vulnerabilities ({fp_count} false alarms suppressed)")
+        scans[scan_id]["progress"] = 100
+        scans[scan_id]["current_step"] = "Complete"
+        scans[scan_id]["status"] = "completed"
 
         save_scan_history()
         logger.info(f"[{scan_id}] Analysis complete in {duration}s. {risk_results['total_findings']} findings.")
@@ -1007,19 +1048,55 @@ async def get_json_report(scan_id: str):
 
 
 @app.get("/api/scan/{scan_id}/report/html")
-async def get_html_report(scan_id: str):
+async def get_html_report(scan_id: str, download: bool = False):
+    from modules.report_generator import ReportGenerator
+
     scan = resolve_scan(scan_id)
+    results = None
+    app_name = scan_id
+    platform = "android"
+    timestamp_override = None
+    out_filename = f"report_{re.sub(r'[^a-zA-Z0-9._-]+', '_', scan_id)}.html"
+
     if scan and scan.get("status") == "completed":
         res = scan.get("results") or {}
-        reports = res.get("reports") or {}
-        report_path = reports.get("html")
-        if report_path and Path(report_path).exists():
-            return FileResponse(report_path, media_type="text/html", filename=Path(report_path).name)
+        if res.get("risk_assessment"):
+            results = res
+            app_name = scan.get("filename") or res.get("app_info", {}).get("package_name") or scan_id
+            platform = scan.get("platform", "android")
+            timestamp_override = scan.get("completed_at") or scan.get("started_at")
+        rep_html = (res.get("reports") or {}).get("html")
+        if rep_html:
+            out_filename = Path(rep_html).name
 
-    # Resilient disk search fallback
+    if results is None:
+        json_file = find_report_file(scan_id, suffix=".json")
+        if json_file and json_file.exists():
+            try:
+                loaded = json.loads(json_file.read_text(encoding="utf-8"))
+                meta = loaded.get("report_metadata") or {}
+                results = loaded
+                app_name = meta.get("application_name") or app_name
+                platform = meta.get("platform") or platform
+                timestamp_override = meta.get("analysis_timestamp")
+                out_filename = json_file.with_suffix(".html").name
+            except Exception:
+                results = None
+
+    if results is not None:
+        gen = ReportGenerator(app_name=app_name, platform=platform, scan_id=scan_id)
+        html_str = gen.render_html_string(results, timestamp_override=timestamp_override)
+        headers = {}
+        if download:
+            headers["Content-Disposition"] = f'attachment; filename="{out_filename}"'
+        return HTMLResponse(content=html_str, headers=headers)
+
+    # Resilient disk search fallback when only static HTML exists
     html_file = find_report_file(scan_id, suffix=".html")
     if html_file and html_file.exists():
-        return FileResponse(html_file, media_type="text/html", filename=html_file.name)
+        if download:
+            return FileResponse(html_file, media_type="text/html", filename=html_file.name)
+        return HTMLResponse(content=html_file.read_text(encoding="utf-8", errors="ignore"))
 
     if scan and scan.get("status") != "completed":
         raise HTTPException(400, f"Scan status: {scan['status']}")
@@ -1035,16 +1112,25 @@ async def list_scans():
         res = s.get("results") or {}
         reports = res.get("reports") or {}
         rep_html = reports.get("html", "")
-        dedup_key = rep_html if rep_html else sid
-        if dedup_key in seen_ids:
+        if sid in seen_ids or (rep_html and rep_html in seen_ids):
             continue
-        seen_ids.add(dedup_key)
+        if sid:
+            seen_ids.add(sid)
+        if rep_html:
+            seen_ids.add(rep_html)
         
         risk_assess = res.get("risk_assessment") or {}
+        pkg_name = (
+            s.get("package_name")
+            or (res.get("application") or {}).get("package_name")
+            or ((res.get("static_analysis") or {}).get("manifest") or {}).get("package")
+            or ""
+        )
         result.append({
             "id": sid,
             "scan_id": sid,
             "filename": s.get("filename", ""),
+            "package_name": pkg_name,
             "status": s.get("status", "running"),
             "progress": s.get("progress", 0),
             "platform": s.get("platform", "android"),
@@ -1100,6 +1186,143 @@ async def clear_llm_cache():
     """Clear memory and persistent LLM response cache to prevent cross-app contamination."""
     count = rag.llm_client.clear_cache()
     return {"status": "ok", "cleared_entries": count, "message": f"Successfully cleared {count} entries from LLM cache"}
+
+
+# ─── Live Android Emulator Screen & Interactive Frida Endpoints ───────────────
+
+@app.get("/api/emulator/status")
+async def get_emulator_status():
+    return await asyncio.to_thread(live_emulator.get_status)
+
+
+@app.get("/api/emulator/packages")
+async def get_emulator_packages(serial: Optional[str] = None):
+    pkgs = await asyncio.to_thread(live_emulator.list_packages, serial)
+    return {"packages": pkgs}
+
+
+@app.get("/api/emulator/screen.jpg")
+async def get_emulator_screen(serial: Optional[str] = None):
+    frame = await asyncio.to_thread(live_emulator.get_frame_jpeg, serial)
+    if not frame:
+        raise HTTPException(503, "No live Android emulator screen available")
+    return Response(content=frame, media_type="image/jpeg", headers={"Cache-Control": "no-store, max-age=0"})
+
+
+@app.get("/api/emulator/stream")
+async def stream_emulator_screen(serial: Optional[str] = None):
+    """Stream live Android emulator screen frames as multipart/x-mixed-replace MJPEG."""
+    async def _mjpeg_gen():
+        while True:
+            frame = await asyncio.to_thread(live_emulator.get_frame_jpeg, serial, 0.28, 480)
+            if frame:
+                yield (
+                    b"--frame\r\n"
+                    b"Content-Type: image/jpeg\r\n"
+                    + f"Content-Length: {len(frame)}\r\n\r\n".encode("ascii")
+                    + frame
+                    + b"\r\n"
+                )
+            await asyncio.sleep(0.35)
+
+    return StreamingResponse(
+        _mjpeg_gen(),
+        media_type="multipart/x-mixed-replace; boundary=frame",
+        headers={"Cache-Control": "no-store, no-cache, must-revalidate"},
+    )
+
+
+@app.post("/api/emulator/input/tap")
+async def emulator_tap(payload: dict = Body(...)):
+    x_norm = float(payload.get("x_norm", 0.5))
+    y_norm = float(payload.get("y_norm", 0.5))
+    return await asyncio.to_thread(live_emulator.send_tap, x_norm, y_norm, payload.get("serial"))
+
+
+@app.post("/api/emulator/input/key")
+async def emulator_key(payload: dict = Body(...)):
+    keycode = int(payload.get("keycode", 3))
+    return await asyncio.to_thread(live_emulator.send_key, keycode, payload.get("serial"))
+
+
+@app.post("/api/emulator/input/text")
+async def emulator_text(payload: dict = Body(...)):
+    return await asyncio.to_thread(live_emulator.send_text, str(payload.get("text", "")), payload.get("serial"))
+
+
+@app.post("/api/emulator/boot")
+async def emulator_boot(payload: dict = Body(default={})):
+    avd_name = str(payload.get("avd_name", "")).strip() or None
+    return await asyncio.to_thread(live_emulator.boot_avd, avd_name)
+
+
+@app.post("/api/emulator/launch")
+async def emulator_launch(payload: dict = Body(...)):
+    pkg = str(payload.get("package_name", "")).strip()
+    serial = payload.get("serial")
+    if pkg:
+        await asyncio.to_thread(live_emulator.reset_emulator_foreground, pkg, False, serial)
+        live_emulator._active_target_pkg = pkg
+    ok = await asyncio.to_thread(live_emulator.launch_package, pkg, serial)
+    return {"ok": ok, "package_name": pkg}
+
+
+@app.post("/api/emulator/sync-target")
+async def emulator_sync_target(payload: dict = Body(...)):
+    pkg = str(payload.get("package_name", "")).strip()
+    scan_id = str(payload.get("scan_id", "")).strip()
+    launch_if_installed = bool(payload.get("launch_if_installed", True))
+    dynamic_events = payload.get("dynamic_runtime_events")
+    historical_indicators = payload.get("historical_indicators")
+
+    if scan_id:
+        scan = resolve_scan(scan_id)
+        if scan:
+            res = scan.get("results") or {}
+            if not pkg:
+                pkg = (
+                    scan.get("package_name")
+                    or (res.get("application") or {}).get("package_name")
+                    or ((res.get("static_analysis") or {}).get("manifest") or {}).get("package")
+                    or ""
+                )
+            if dynamic_events is None:
+                dynamic_events = res.get("dynamic_runtime_events")
+            if historical_indicators is None:
+                historical_indicators = res.get("dynamic_analysis")
+
+    return await asyncio.to_thread(
+        live_emulator.sync_target,
+        pkg,
+        scan_id,
+        dynamic_events,
+        historical_indicators,
+        launch_if_installed,
+    )
+
+
+@app.post("/api/frida/session/start")
+async def frida_session_start(payload: dict = Body(...)):
+    pkg = str(payload.get("package_name", "")).strip()
+    hooks = payload.get("hooks")
+    mode = str(payload.get("mode", "attach"))
+    return await asyncio.to_thread(live_emulator.start_session, pkg, hooks, mode)
+
+
+@app.post("/api/frida/session/stop")
+async def frida_session_stop():
+    return await asyncio.to_thread(live_emulator.stop_session)
+
+
+@app.get("/api/frida/session/events")
+async def frida_session_events(since: int = 0):
+    return live_emulator.get_events(since=since)
+
+
+@app.post("/api/frida/session/clear")
+async def frida_session_clear():
+    live_emulator.clear_events()
+    return {"ok": True}
 
 
 if __name__ == "__main__":

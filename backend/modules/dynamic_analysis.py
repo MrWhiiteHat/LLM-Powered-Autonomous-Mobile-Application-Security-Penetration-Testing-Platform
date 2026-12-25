@@ -20,10 +20,11 @@ except ImportError:
 
 
 class DynamicAnalyzer:
-    def __init__(self, file_path: Path, package_name: str = None):
+    def __init__(self, file_path: Path, package_name: str = None, on_frida_event=None):
         self.file_path = Path(file_path) if not isinstance(file_path, Path) else file_path
         self.platform = "android" if self.file_path.suffix.lower() in (".apk", ".xapk") else "ios"
         self.package_name = package_name or self.file_path.stem
+        self.on_frida_event = on_frida_event
         self.findings = []
         self.runtime_indicators = []
         self._cached_strings = None  # Cache to avoid redundant ZIP extraction
@@ -70,7 +71,7 @@ class DynamicAnalyzer:
             return {}
 
         try:
-            instrumenter = FridaInstrumenter(self.file_path, self.package_name)
+            instrumenter = FridaInstrumenter(self.file_path, self.package_name, on_event=self.on_frida_event)
             if not instrumenter.is_available():
                 logger.info("No ADB device/emulator detected -- skipping Frida instrumentation")
                 return {}
