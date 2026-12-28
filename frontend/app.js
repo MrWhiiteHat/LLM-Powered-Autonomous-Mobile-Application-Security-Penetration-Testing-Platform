@@ -727,8 +727,13 @@ function getScanPackageName(scanData) {
   );
 }
 
+const fridaRenderedEventIds = new Set();
+let fridaPollInFlight = false;
+
 function resetFridaFeedStreams(messageText) {
   fridaLastEventId = 0;
+  fridaRenderedEventIds.clear();
+  expandedFridaFindings.clear();
   const msg = messageText || 'Target feed reset — waiting for runtime telemetry...';
   const html = `<div class="t-line"><span class="t-tag-init">[FRIDA]</span> ${escapeHtml(msg)}</div>`;
   const mainFeed = document.getElementById('frida-live-feed');
@@ -738,14 +743,16 @@ function resetFridaFeedStreams(messageText) {
   setText('frida-feed-counter', '0 events');
   setText('pipeline-frida-count', '0 events');
   renderFridaHooksGrid({});
+  renderDynamicAnalysisOutput(null, '');
 }
 
 async function syncActiveScanTargetToEmulator(scanData, opts = {}) {
   if (!scanData) return;
   const pkg = getScanPackageName(scanData);
   const scanId = scanData.scan_id || scanData.id || '';
+  let syncRes = null;
   try {
-    await fetch(`${API_BASE}/api/emulator/sync-target`, {
+    const r = await fetch(`${API_BASE}/api/emulator/sync-target`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -754,10 +761,18 @@ async function syncActiveScanTargetToEmulator(scanData, opts = {}) {
         launch_if_installed: opts.launchIfInstalled !== false
       })
     });
+    if (r.ok) syncRes = await r.json();
   } catch { /* emulator may be offline */ }
-  fridaLastEventId = 0;
+  if (!opts.skipFeedReset) {
+    fridaLastEventId = 0;
+    fridaRenderedEventIds.clear();
+  }
   await refreshFridaLabStatus({ quiet: true, preferredPkg: pkg });
   await pollFridaEventsOnce();
+  if (scanData.results?.dynamic_summary) {
+    renderDynamicAnalysisOutput(scanData.results.dynamic_summary, pkg);
+  }
+  return syncRes;
 }
 
 window.loadScan = async function (scanId, opts = {}) {
@@ -801,7 +816,7 @@ window.loadScan = async function (scanId, opts = {}) {
       await fetchScanLogsOnce(scanId);
       hydrateCompletedScan(data);
       // Sync live emulator screen & Frida Lab to pulled historical scan cleanly
-      syncActiveScanTargetToEmulator(data, { launchIfInstalled: opts.launchIfInstalled !== false });
+      await syncActiveScanTargetToEmulator(data, { launchIfInstalled: opts.launchIfInstalled !== false });
       if (opts.goToView) switchView(opts.goToView);
       if (!opts.silent) showToast(`Loaded ${data.filename || scanId}`, 'success');
     } else {
@@ -857,6 +872,7 @@ function hydrateCompletedScan(scanData) {
   renderAppIntelligence(results);
   renderAuditorView();
   renderReportsView();
+  renderDynamicAnalysisOutput(buildDynamicSummaryFromScan(scanData), getScanPackageName(scanData));
   selectPipelinePhase(selectedPipelinePhase);
 }
 
@@ -880,7 +896,7 @@ function initUpload() {
     el.addEventListener('drop', (e) => {
       e.preventDefault();
       el.classList.remove('drop-zone-active');
-      if (e.dataTransfer.files.length) startScanUpload(e.dataTransfer.files[0]);
+      if (e.dataTransfer.files.length) startScanUpload(e.dataTransfer.files);
     });
   };
 
@@ -895,7 +911,7 @@ function initUpload() {
   wireDropTarget(dropZone);
   wireDropTarget(homeDropZone);
   fileInput.addEventListener('change', () => {
-    if (fileInput.files.length) startScanUpload(fileInput.files[0]);
+    if (fileInput.files.length) startScanUpload(fileInput.files);
   });
 }
 
@@ -962,31 +978,53 @@ function renderHomeWidgets() {
 
 let lastSyncedScanPkg = '';
 
-async function startScanUpload(file) {
+async function startScanUpload(fileOrFiles) {
+  const fileList = (fileOrFiles && typeof fileOrFiles.length === 'number' && !(fileOrFiles instanceof File))
+    ? Array.from(fileOrFiles)
+    : (fileOrFiles ? [fileOrFiles] : []);
+  if (!fileList.length) return;
+
+  // Prefer base/bundle file first when multiple split APKs are dropped/selected together
+  const sortedFiles = [...fileList].sort((a, b) => {
+    const aExt = a.name.split('.').pop().toLowerCase();
+    const bExt = b.name.split('.').pop().toLowerCase();
+    if (aExt !== 'apk' && bExt === 'apk') return -1;
+    if (bExt !== 'apk' && aExt === 'apk') return 1;
+    const aSplit = /split_config|^config\.|\.config\./i.test(a.name) ? 1 : 0;
+    const bSplit = /split_config|^config\.|\.config\./i.test(b.name) ? 1 : 0;
+    if (aSplit !== bSplit) return aSplit - bSplit;
+    return b.size - a.size;
+  });
+
+  const file = sortedFiles[0];
+  const extraSplits = sortedFiles.slice(1).filter(f => f.name.split('.').pop().toLowerCase() === 'apk');
   const ext = file.name.split('.').pop().toLowerCase();
-  if (!['apk', 'ipa', 'xapk'].includes(ext)) {
-    showToast('Unsupported binary format. Upload an .APK, .IPA, or .XAPK file.', 'error');
+  if (!['apk', 'ipa', 'xapk', 'apks'].includes(ext)) {
+    showToast('Unsupported binary format. Upload an .APK, .XAPK, .APKS, or .IPA file.', 'error');
     return;
   }
+  const totalBytes = sortedFiles.reduce((acc, f) => acc + (f.size || 0), 0);
+  const displayLabel = extraSplits.length ? `${file.name} (+${extraSplits.length} split APKs)` : file.name;
 
   switchView('pipeline');
-  currentScanData = { id: 'uploading', filename: file.name, status: 'running', progress: 3, current_step: 'Uploading & Reconnaissance' };
+  currentScanData = { id: 'uploading', filename: displayLabel, status: 'running', progress: 3, current_step: 'Uploading & Reconnaissance' };
   lastAutoActiveStep = 1;
   lastSyncedScanPkg = '';
   rawScanLogs = [];
   lastLogLength = 0;
-  resetFridaFeedStreams(`Preparing emulator & resetting previous app session before scanning ${file.name}...`);
+  resetFridaFeedStreams(`Preparing emulator & resetting previous app session before scanning ${displayLabel}...`);
 
-  setText('scan-filename', `${file.name} (${formatFileSize(file.size)})`);
-  setText('phase-input-meta', `${formatFileSize(file.size)} · Uploaded`);
+  setText('scan-filename', `${displayLabel} (${formatFileSize(totalBytes)})`);
+  setText('phase-input-meta', `${formatFileSize(totalBytes)} · Uploaded`);
   updatePipelineProgress(3, 'Uploading binary...');
   window.selectPipelinePhase(1, { flyCamera: false });
 
   const term = document.getElementById('terminal-output');
-  if (term) term.innerHTML = `<div class="t-line"><span class="t-tag-init">[INIT]</span> Uploading ${escapeHtml(file.name)} (${formatFileSize(file.size)}) to localhost FastAPI worker...</div>`;
+  if (term) term.innerHTML = `<div class="t-line"><span class="t-tag-init">[INIT]</span> Uploading ${escapeHtml(displayLabel)} (${formatFileSize(totalBytes)}) to localhost FastAPI worker...</div>`;
 
   const formData = new FormData();
   formData.append('file', file);
+  extraSplits.forEach(sp => formData.append('splits', sp));
 
   try {
     const res = await fetch(`${API_BASE}/api/scan`, { method: 'POST', body: formData });
@@ -1022,7 +1060,8 @@ function pollScanStatus() {
 
       updatePipelineProgress(data.progress || 0, data.current_step || 'Processing');
 
-      if (data.status === 'running' && (data.current_step || '').toLowerCase().includes('dynamic')) {
+      const stepLower = (data.current_step || '').toLowerCase();
+      if (data.status === 'running' && (stepLower.includes('dynamic') || Number(data.progress || 0) >= 65)) {
         pollFridaEventsOnce();
       }
 
@@ -1033,9 +1072,9 @@ function pollScanStatus() {
         hydrateCompletedScan(data);
         await fetchStatsAndScans();
         populateTargetSelector();
-        refreshFridaLabStatus({ quiet: true, preferredPkg: scanPkg });
-        pollFridaEventsOnce();
-        showToast('10-Phase security analysis complete.', 'success');
+        await syncActiveScanTargetToEmulator(data, { launchIfInstalled: false, skipFeedReset: true });
+        syncPipelineFridaEmbed();
+        showToast('10-Phase security analysis complete — Dynamic Output synced to Live Frida Lab.', 'success');
       } else if (data.status === 'failed') {
         clearInterval(pollInterval);
         if (logPollInterval) clearInterval(logPollInterval);
@@ -2367,6 +2406,341 @@ window.bootEmulatorAvd = async function () {
   }
 };
 
+const FRIDA_EVENT_TAGS = {
+  adb_check: 'ADB',
+  sdk_check: 'SDK',
+  apk_install: 'INSTALL',
+  app_launch: 'LAUNCH',
+  frida_attach: 'ATTACH',
+  frida_stimulate: 'EXPLORE',
+  frida_summary: 'SUMMARY',
+  dynamic_log: 'DYNAMIC',
+  dynamic_check: 'PROBE',
+  dynamic_finding: 'FINDING',
+  dynamic_output: 'OUTPUT',
+  hook_ready: 'INJECT',
+  cipher_init: 'CIPHER',
+  ssl_bypass: 'SSL',
+  sql_query: 'SQL',
+  webview_load: 'WEBVIEW',
+  shared_prefs_write: 'PREFS',
+  file_access: 'FILE',
+  log_secret: 'LOGCAT',
+  hook_error: 'WARN',
+  session: 'FRIDA'
+};
+
+function buildDynamicSummaryFromScan(scanData) {
+  if (!scanData) return null;
+  const res = scanData.results || {};
+  if (res.dynamic_summary && Object.keys(res.dynamic_summary).length) {
+    return res.dynamic_summary;
+  }
+  const allF = [
+    ...((res.risk_assessment || {}).findings || []),
+    ...((res.risk_assessment || {}).false_positives || [])
+  ];
+  const dynFindings = allF.filter(f => ['dynamic', 'frida-runtime'].includes(String(f.category || '').toLowerCase()));
+  const indicators = Array.isArray(res.dynamic_analysis) ? res.dynamic_analysis : [];
+  const hooksLog = [];
+  indicators.forEach(item => {
+    if (item && typeof item === 'object' && item.type === 'frida_scripts') {
+      // ignore raw script template dump
+    } else if (typeof item === 'string') {
+      hooksLog.push(item);
+    } else if (item && typeof item === 'object') {
+      hooksLog.push(item.summary || item.message || item.type || JSON.stringify(item));
+    }
+  });
+  return {
+    package_name: getScanPackageName(scanData),
+    platform: (res.application || {}).platform || scanData.platform || 'android',
+    frida_executed: hooksLog.some(h => h.toLowerCase().includes('attached') || h.toLowerCase().includes('hooks injected')),
+    frida_status: hooksLog.length ? 'completed' : 'static_fallback',
+    hooks_log: hooksLog,
+    checks: [
+      'EncryptedSharedPreferences / SecureStorage scan',
+      'IPC broadcast permission audit (sendBroadcast)',
+      'Deep link URI scheme hijacking check',
+      'Window FLAG_SECURE screenshot guard check',
+      'BiometricPrompt / CryptoObject binding check',
+      'Anti-Tamper (Frida / Xposed / Magisk) probe'
+    ],
+    runtime_counts: {},
+    findings_count: dynFindings.length,
+    indicators_count: indicators.length,
+    findings: dynFindings
+  };
+}
+
+function renderLiveProcessAndHookPipeline(liveProc = {}, hookStates = {}, hookCounts = {}) {
+  const procEl = document.getElementById('frida-out-process');
+  const procPill = document.getElementById('frida-live-proc-pill');
+  const pipeEl = document.getElementById('frida-out-hook-pipeline');
+  const hooksMetricEl = document.getElementById('frida-out-hooks');
+
+  const pkg = liveProc.package || '';
+  const pid = liveProc.pid;
+  const st = (liveProc.state || 'idle').toUpperCase();
+
+  if (procEl) {
+    procEl.textContent = pkg ? (pid ? `${pkg} (PID ${pid})` : pkg) : 'Standby';
+  }
+  if (procPill) {
+    procPill.textContent = pid ? `${st} · PID ${pid}` : st;
+    procPill.className = (st === 'ATTACHED' || st === 'RUNNING')
+      ? 'font-mono text-[10px] px-1.5 py-0.5 rounded-xs bg-low-container border border-low/40 text-on-low-container'
+      : 'font-mono text-[10px] px-1.5 py-0.5 rounded-xs bg-surface border border-border text-on-surface-muted';
+  }
+
+  const injectedCount = FRIDA_HOOK_CATALOG.filter(h => ['injected', 'active'].includes(hookStates?.[h.id])).length;
+  if (hooksMetricEl) {
+    hooksMetricEl.textContent = `${injectedCount} / ${FRIDA_HOOK_CATALOG.length}`;
+  }
+
+  if (pipeEl) {
+    pipeEl.innerHTML = FRIDA_HOOK_CATALOG.map((h, idx) => {
+      const state = hookStates?.[h.id] || 'pending';
+      const hits = hookCounts?.[h.id] || 0;
+      let badgeText = 'WAITING';
+      let badgeCls = 'bg-surface border-border text-on-surface-subtle';
+      if (state === 'active' || hits > 0) {
+        badgeText = `FIRED ×${hits}`;
+        badgeCls = 'bg-primary-container border-primary/40 text-on-primary-container';
+      } else if (state === 'injected') {
+        badgeText = 'INJECTED';
+        badgeCls = 'bg-low-container border-low/40 text-on-low-container';
+      } else if (state === 'error') {
+        badgeText = 'ERROR';
+        badgeCls = 'bg-critical-container border-critical/40 text-on-critical-container';
+      }
+      return `
+        <div class="flex items-center justify-between gap-2 px-2 py-1 rounded-xs bg-surface border border-border">
+          <span class="truncate text-on-surface"><span class="text-on-surface-subtle">[${idx + 1}/${FRIDA_HOOK_CATALOG.length}]</span> ${escapeHtml(h.label)}</span>
+          <span class="font-mono text-[10px] px-1.5 py-0.5 rounded-xs border ${badgeCls}">${escapeHtml(badgeText)}</span>
+        </div>`;
+    }).join('');
+  }
+}
+
+let activeFridaOutputTab = 'all';
+let lastDynamicSummaryObj = null;
+let lastDynamicSummaryPkg = '';
+
+window.setFridaOutputTab = function (tabKey) {
+  activeFridaOutputTab = tabKey || 'all';
+  document.querySelectorAll('#frida-out-tabs [data-frida-tab]').forEach(btn => {
+    const active = btn.dataset.fridaTab === activeFridaOutputTab;
+    btn.className = active
+      ? 'px-gutter-md py-1.5 rounded-xs font-mono text-mono-sm bg-primary-container border border-primary/50 text-on-primary-container inline-flex items-center gap-1.5'
+      : 'px-gutter-md py-1.5 rounded-xs font-mono text-mono-sm bg-surface border border-border text-on-surface-muted hover:text-on-surface inline-flex items-center gap-1.5';
+  });
+  const findingsPanel = document.getElementById('frida-panel-findings');
+  const telemetryPanel = document.getElementById('frida-panel-telemetry');
+  if (findingsPanel) findingsPanel.classList.toggle('hidden', activeFridaOutputTab === 'logs');
+  if (telemetryPanel) telemetryPanel.classList.toggle('hidden', activeFridaOutputTab === 'dynamic' || activeFridaOutputTab === 'frida');
+  renderDynamicOutputFindingsOnly(lastDynamicSummaryObj, lastDynamicSummaryPkg);
+};
+
+window.openFridaOutputAndFindings = function () {
+  if (!lastDynamicSummaryObj && currentScanData) {
+    renderDynamicAnalysisOutput(buildDynamicSummaryFromScan(currentScanData), getScanPackageName(currentScanData));
+  }
+  const card = document.getElementById('frida-dynamic-output-card');
+  if (card) {
+    card.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+};
+
+const expandedFridaFindings = new Set();
+
+const DYNAMIC_REMEDIATION_FALLBACKS = {
+  'unprotected broadcast': '1. Specify a signature-level receiverPermission in sendBroadcast(intent, permission).\n2. Use LocalBroadcastManager, LiveData/StateFlow, or explicit intent.setPackage(getPackageName()) for internal broadcasts.\n3. Register dynamic receivers with Context.RECEIVER_NOT_EXPORTED on Android 13+.',
+  'no screen capture protection': '1. Call getWindow().setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE) on Activities displaying sensitive financial, PII, or credential data.\n2. Apply FLAG_SECURE before setContentView() to block screenshots and screen-recording thumbnails.',
+  'missing runtime tamper detection': '1. Integrate Play Integrity API / Key Attestation alongside anti-frida (/proc/self/maps, D-Bus port 27042) and anti-debug checks.\n2. Enforce server-side integrity token verification rather than relying solely on client-side checks.'
+};
+
+window.toggleFridaFindingDetails = function (idx) {
+  const key = `${activeFridaOutputTab}:${idx}`;
+  if (expandedFridaFindings.has(key)) expandedFridaFindings.delete(key);
+  else expandedFridaFindings.add(key);
+  renderDynamicOutputFindingsOnly(lastDynamicSummaryObj, lastDynamicSummaryPkg);
+};
+
+window.copyDynamicOutputSummary = function () {
+  const card = document.getElementById('frida-dynamic-output-card');
+  const txt = card?.innerText || '';
+  if (navigator.clipboard && txt) {
+    navigator.clipboard.writeText(txt).then(() => showToast('Dynamic & Frida output report copied.', 'success'));
+  }
+};
+
+function renderDynamicOutputFindingsOnly(summary, pkgFallback = '') {
+  const listEl = document.getElementById('frida-out-findings-list');
+  const secLbl = document.getElementById('frida-findings-section-label');
+  if (!listEl) return;
+
+  if (!summary) {
+    if (secLbl) secLbl.textContent = 'Captured Dynamic & Frida Analysis Findings';
+    listEl.innerHTML = '<div class="lg:col-span-2 p-gutter-md rounded-sm bg-brand-canvas border border-border font-mono text-mono-sm text-on-surface-muted">Dynamic &amp; Frida analysis findings will appear here automatically once Phase 7 or a Live Frida session finishes.</div>';
+    return;
+  }
+
+  const allFindings = Array.isArray(summary.findings) ? summary.findings : [];
+  const targetPkg = summary.package_name || pkgFallback || 'Target App';
+  const dynList = allFindings.filter(f => String(f.category || '').toLowerCase() === 'dynamic');
+  const fridaList = allFindings.filter(f => String(f.category || '').toLowerCase().includes('frida'));
+
+  let shown = allFindings;
+  let headingLabel = `All Dynamic & Frida Findings (${allFindings.length}) · Click card for details`;
+  if (activeFridaOutputTab === 'dynamic') {
+    shown = dynList;
+    headingLabel = `Dynamic Analysis Findings (${dynList.length}) · Static-Dynamic Runtime Probes`;
+  } else if (activeFridaOutputTab === 'frida') {
+    shown = fridaList;
+    headingLabel = `Frida Analysis Findings (${fridaList.length}) · Live DBI Hook Captures`;
+  }
+  if (secLbl) secLbl.textContent = headingLabel;
+
+  if (!shown.length) {
+    const emptyMsg = activeFridaOutputTab === 'frida'
+      ? `No Frida DBI runtime vulnerabilities captured yet for ${escapeHtml(targetPkg)}. Connect an emulator, run Scan or Start Hooks, and exercise app screens to capture runtime secrets/bypasses.`
+      : `Zero ${activeFridaOutputTab === 'dynamic' ? 'dynamic' : 'dynamic/Frida'} findings recorded for ${escapeHtml(targetPkg)}.`;
+    listEl.innerHTML = `<div class="lg:col-span-2 p-gutter-md rounded-sm bg-brand-canvas border border-border font-mono text-mono-sm text-on-surface-muted">${emptyMsg}</div>`;
+    return;
+  }
+
+  listEl.innerHTML = shown.map((f, idx) => {
+    const sev = String(f.severity || 'info').toUpperCase();
+    const isFrida = String(f.category || '').toLowerCase().includes('frida');
+    const srcBadge = isFrida
+      ? '<span class="font-mono text-[10px] px-1.5 py-0.5 rounded-xs bg-primary-container/70 border border-primary/40 text-on-primary-container">FRIDA DBI</span>'
+      : '<span class="font-mono text-[10px] px-1.5 py-0.5 rounded-xs bg-secondary-container/70 border border-secondary/40 text-secondary">DYNAMIC</span>';
+
+    let sevCls = 'bg-surface border-border text-on-surface-muted';
+    if (sev === 'CRITICAL') sevCls = 'bg-critical-container border-critical/40 text-on-critical-container';
+    else if (sev === 'HIGH') sevCls = 'bg-high-container border-high/40 text-on-high-container';
+    else if (sev === 'MEDIUM') sevCls = 'bg-medium-container border-medium/40 text-on-medium-container';
+    else if (sev === 'INFO' || sev === 'LOW') sevCls = 'bg-info-container border-info/30 text-on-info-container';
+
+    // Match full enriched remediation from current scan results if available
+    const titleLower = (f.title || '').toLowerCase();
+    const matchedFull = (activeFindingsAll || []).find(
+      af => (af.title || '').toLowerCase() === titleLower
+    );
+    let remediation = f.remediation || matchedFull?.remediation || '';
+    if (titleLower === 'unprotected broadcast' && (!remediation || /deep-link/i.test(remediation))) {
+      remediation = DYNAMIC_REMEDIATION_FALLBACKS['unprotected broadcast'];
+    } else if (!remediation && DYNAMIC_REMEDIATION_FALLBACKS[titleLower]) {
+      remediation = DYNAMIC_REMEDIATION_FALLBACKS[titleLower];
+    }
+    const isExpanded = expandedFridaFindings.has(`${activeFridaOutputTab}:${idx}`);
+
+    return `
+      <div onclick="toggleFridaFindingDetails(${idx})" class="self-start ${isExpanded ? 'lg:col-span-2 border-primary/50' : 'border-border hover:border-primary/50'} cursor-pointer p-gutter-sm rounded-sm bg-brand-canvas border transition-colors flex flex-col gap-1.5">
+        <div class="flex flex-wrap items-center justify-between gap-1.5">
+          <div class="flex items-center gap-1.5 min-w-0">
+            <span class="font-mono text-[10px] px-1.5 py-0.5 rounded-xs border ${sevCls}">${escapeHtml(sev)}</span>
+            ${srcBadge}
+            <span class="font-title text-body-sm font-semibold text-on-surface truncate">${escapeHtml(f.title || 'Dynamic Issue')}</span>
+          </div>
+          <span class="font-mono text-[10px] text-on-surface-subtle">${escapeHtml([f.cwe, f.owasp].filter(Boolean).join(' · ') || 'Runtime')}</span>
+        </div>
+        ${f.description ? `<p class="text-[11px] text-on-surface-muted leading-snug">${escapeHtml(f.description)}</p>` : ''}
+        ${f.evidence ? `<div class="font-mono text-[10px] text-secondary truncate">Evidence: ${escapeHtml(f.evidence)}</div>` : ''}
+        <div id="frida-finding-detail-${idx}" class="${isExpanded ? '' : 'hidden'} mt-1 pt-1.5 border-t border-border/70 flex flex-col gap-1.5">
+          ${f.evidence ? `<div class="font-mono text-[10px] text-on-surface break-all"><span class="text-on-surface-subtle">Full Evidence:</span> ${escapeHtml(f.evidence)}</div>` : ''}
+          ${remediation ? `<div class="text-[11px] text-on-low-container bg-low-container/25 border border-low/30 rounded-xs p-2 whitespace-pre-line"><strong class="font-mono text-[10px] uppercase block text-low mb-0.5">Recommended Remediation</strong>${escapeHtml(remediation)}</div>` : ''}
+        </div>
+      </div>`;
+  }).join('');
+}
+
+function renderDynamicAnalysisOutput(summary, pkgFallback = '') {
+  lastDynamicSummaryObj = summary || null;
+  lastDynamicSummaryPkg = pkgFallback || '';
+
+  const statusPill = document.getElementById('frida-output-status-pill');
+  const hooksEl = document.getElementById('frida-out-hooks');
+  const procEl = document.getElementById('frida-out-process');
+  const countEl = document.getElementById('frida-out-findings-count');
+  const splitEl = document.getElementById('frida-out-findings-split');
+  const topBadge = document.getElementById('frida-top-findings-badge');
+  const tabDynCnt = document.getElementById('frida-tab-dyn-cnt');
+  const tabFridaCnt = document.getElementById('frida-tab-frida-cnt');
+  const runtimeCntEl = document.getElementById('frida-out-runtime-counters');
+  const modeEl = document.getElementById('frida-out-mode');
+  const checksListEl = document.getElementById('frida-out-checks-list');
+
+  const pipeBox = document.getElementById('pipeline-dynamic-output-box');
+  const pipeTitle = document.getElementById('pipeline-dyn-out-title');
+  const pipeMeta = document.getElementById('pipeline-dyn-out-meta');
+
+  if (!summary) {
+    if (statusPill) {
+      statusPill.textContent = 'STANDBY';
+      statusPill.className = 'font-mono text-mono-sm px-2.5 py-0.5 rounded-xs bg-surface border border-border text-on-surface-muted';
+    }
+    if (procEl) procEl.textContent = 'Standby';
+    if (hooksEl) hooksEl.textContent = '0 / 7';
+    if (countEl) countEl.textContent = '0';
+    if (splitEl) splitEl.textContent = '0 Dynamic · 0 Frida';
+    if (topBadge) topBadge.textContent = '0';
+    if (tabDynCnt) tabDynCnt.textContent = '0';
+    if (tabFridaCnt) tabFridaCnt.textContent = '0';
+    if (runtimeCntEl) runtimeCntEl.textContent = 'Crypto: 0 · SSL: 0 · SQL: 0 · WebView: 0 · Prefs: 0 · Files: 0 · Logs: 0';
+    if (modeEl) modeEl.textContent = 'Standby';
+    if (checksListEl) checksListEl.innerHTML = '<span>Waiting for Phase 7 probe telemetry...</span>';
+    renderLiveProcessAndHookPipeline({}, {}, {});
+    renderDynamicOutputFindingsOnly(null, '');
+    if (pipeBox) pipeBox.classList.add('hidden');
+    return;
+  }
+
+  const findings = Array.isArray(summary.findings) ? summary.findings : [];
+  const dynCnt = findings.filter(f => String(f.category || '').toLowerCase() === 'dynamic').length;
+  const fridaCnt = findings.filter(f => String(f.category || '').toLowerCase().includes('frida')).length;
+  const checks = Array.isArray(summary.checks) ? summary.checks : [];
+  const hooksLog = Array.isArray(summary.hooks_log) ? summary.hooks_log : [];
+  const rc = summary.runtime_counts || {};
+  const totalHookHits = Object.values(rc).reduce((a, b) => a + (Number(b) || 0), 0);
+  const fridaRan = Boolean(summary.frida_executed);
+  const targetPkg = summary.package_name || pkgFallback || 'Target App';
+
+  if (statusPill) {
+    statusPill.textContent = fridaRan ? `COMPLETE · FRIDA HOOKED` : `COMPLETE · STATIC FALLBACK`;
+    statusPill.className = fridaRan
+      ? 'font-mono text-mono-sm px-2.5 py-0.5 rounded-xs bg-low-container border border-low/40 text-on-low-container'
+      : 'font-mono text-mono-sm px-2.5 py-0.5 rounded-xs bg-info-container border border-info/40 text-on-info-container';
+  }
+  if (procEl && targetPkg) procEl.textContent = targetPkg;
+  if (countEl) countEl.textContent = String(findings.length);
+  if (splitEl) splitEl.textContent = `${dynCnt} Dynamic · ${fridaCnt} Frida`;
+  if (topBadge) topBadge.textContent = String(findings.length);
+  if (tabDynCnt) tabDynCnt.textContent = String(dynCnt);
+  if (tabFridaCnt) tabFridaCnt.textContent = String(fridaCnt);
+  if (modeEl) modeEl.textContent = fridaRan ? 'Frida DBI' : 'Static Probe';
+  if (runtimeCntEl) {
+    runtimeCntEl.textContent = `Crypto: ${rc.crypto_ops || rc.cipher_init || 0} · SSL: ${rc.ssl_events || rc.ssl_bypass || 0} · SQL: ${rc.sql_queries || rc.sql_query || 0} · WebView: ${rc.webview_urls || rc.webview_load || 0} · Prefs: ${rc.prefs_writes || rc.shared_prefs_write || 0} · Files: ${rc.file_accesses || rc.file_access || 0} · Logs: ${rc.log_leaks || rc.log_secret || 0}`;
+  }
+
+  renderDynamicOutputFindingsOnly(summary, targetPkg);
+
+  if (checksListEl) {
+    const lines = [
+      ...hooksLog.map(h => `<div class="text-primary">↳ ${escapeHtml(h)}</div>`),
+      ...checks.map(c => `<div>✓ ${escapeHtml(c)}</div>`)
+    ];
+    checksListEl.innerHTML = lines.length ? lines.join('') : '<span>No probe log recorded.</span>';
+  }
+
+  if (pipeBox) {
+    pipeBox.classList.remove('hidden');
+    if (pipeTitle) pipeTitle.textContent = `Phase 7 Dynamic & Frida Output Complete · ${targetPkg}`;
+    if (pipeMeta) pipeMeta.textContent = `${dynCnt} dynamic · ${fridaCnt} Frida findings · ${fridaRan ? 'Frida DBI Hooked' : 'Static Probe Fallback'} · ${totalHookHits} hook events`;
+  }
+}
+
 function renderFridaEventLine(evt) {
   const div = document.createElement('div');
   div.className = 't-line';
@@ -2374,45 +2748,63 @@ function renderFridaEventLine(evt) {
   if (evt.severity === 'critical') tagCls = 't-tag-crit';
   else if (evt.severity === 'high' || evt.severity === 'warn') tagCls = 't-tag-warn';
   else if (evt.severity === 'medium') tagCls = 't-tag-cog';
-  else if (evt.type === 'session') tagCls = 't-tag-ok';
-  div.innerHTML = `<span class="t-tag-init">[${escapeHtml(evt.ts)}]</span> <span class="${tagCls}">[${escapeHtml((evt.type || 'EVENT').toUpperCase())}]</span> ${escapeHtml(evt.summary || '')}`;
+  else if (evt.type === 'session' || evt.type === 'dynamic_output' || evt.type === 'frida_summary' || evt.type === 'hook_ready') tagCls = 't-tag-ok';
+  const tagText = FRIDA_EVENT_TAGS[evt.type] || (evt.type || 'EVENT').toUpperCase();
+  div.innerHTML = `<span class="t-tag-init">[${escapeHtml(evt.ts)}]</span> <span class="${tagCls}">[${escapeHtml(tagText)}]</span> ${escapeHtml(evt.summary || '')}`;
   return div;
 }
 
 async function pollFridaEventsOnce() {
+  if (fridaPollInFlight) return;
+  fridaPollInFlight = true;
   try {
-    const res = await fetch(`${API_BASE}/api/frida/session/events?since=${fridaLastEventId}`);
+    const reqSince = fridaLastEventId;
+    const res = await fetch(`${API_BASE}/api/frida/session/events?since=${reqSince}`);
     if (!res.ok) return;
     const d = await res.json();
     const events = d.events || [];
     if (events.length) {
       const mainFeed = document.getElementById('frida-live-feed');
       const pipeFeed = document.getElementById('pipeline-frida-feed');
-      if (fridaLastEventId === 0) {
+      if (reqSince === 0 && fridaRenderedEventIds.size === 0) {
         if (mainFeed) mainFeed.innerHTML = '';
         if (pipeFeed) pipeFeed.innerHTML = '';
       }
       events.forEach(ev => {
+        if (ev.id != null && fridaRenderedEventIds.has(ev.id)) return;
+        if (ev.id != null) fridaRenderedEventIds.add(ev.id);
         if (mainFeed) mainFeed.appendChild(renderFridaEventLine(ev));
         if (pipeFeed) pipeFeed.appendChild(renderFridaEventLine(ev));
       });
       if (mainFeed) mainFeed.scrollTop = mainFeed.scrollHeight;
       if (pipeFeed) pipeFeed.scrollTop = pipeFeed.scrollHeight;
-      fridaLastEventId = d.latest_id || fridaLastEventId;
+      fridaLastEventId = Math.max(fridaLastEventId, d.latest_id || 0);
 
       setText('frida-feed-counter', `${mainFeed ? mainFeed.children.length : events.length} events`);
       setText('pipeline-frida-count', `${pipeFeed ? pipeFeed.children.length : events.length} events`);
     }
     if (d.hook_counts) renderFridaHooksGrid(d.hook_counts);
+    renderLiveProcessAndHookPipeline(d.live_process || {}, d.hook_states || {}, d.hook_counts || {});
+    if (d.dynamic_summary) {
+      const nextJson = JSON.stringify(d.dynamic_summary);
+      if (nextJson !== JSON.stringify(lastDynamicSummaryObj)) {
+        renderDynamicAnalysisOutput(d.dynamic_summary, d.package_name || '');
+      }
+    }
     const sessBadge = document.getElementById('frida-session-badge');
     if (sessBadge) {
       sessBadge.textContent = d.running ? `${(d.status || 'streaming').toUpperCase()} · ${d.package_name}` : (d.status || 'idle').toUpperCase();
     }
-  } catch { /* ignore */ }
+  } catch { /* ignore */ } finally {
+    fridaPollInFlight = false;
+  }
 }
 
 function enterFridaLab() {
   refreshFridaLabStatus();
+  if (!lastDynamicSummaryObj && currentScanData && currentScanData.status === 'completed') {
+    renderDynamicAnalysisOutput(buildDynamicSummaryFromScan(currentScanData), getScanPackageName(currentScanData));
+  }
   pollFridaEventsOnce();
   if (fridaPollTimer) clearInterval(fridaPollTimer);
   fridaPollTimer = setInterval(pollFridaEventsOnce, 750);
@@ -2526,10 +2918,21 @@ window.stopLiveFridaSession = async function () {
 window.clearLiveFridaEvents = async function () {
   await fetch(`${API_BASE}/api/frida/session/clear`, { method: 'POST' });
   fridaLastEventId = 0;
+  fridaRenderedEventIds.clear();
+  expandedFridaFindings.clear();
   const feed = document.getElementById('frida-live-feed');
-  if (feed) feed.innerHTML = '<div class="t-line"><span class="t-tag-init">[FRIDA]</span> Event stream cleared. Interact with the app to capture new events.</div>';
+  if (feed) feed.innerHTML = '<div class="t-line"><span class="t-tag-init">[FRIDA]</span> Event stream cleared. Interact with the app or click Start Hooks to inject hooks sequentially.</div>';
   setText('frida-feed-counter', '0 events');
+  setText('pipeline-frida-count', '0 events');
+  const pipeFeed = document.getElementById('pipeline-frida-feed');
+  if (pipeFeed) pipeFeed.innerHTML = '<div class="t-line"><span class="t-tag-init">[FRIDA]</span> Event stream cleared.</div>';
   renderFridaHooksGrid({});
+  renderDynamicAnalysisOutput(null, '');
+};
+
+window.clearDynamicOutput = async function () {
+  await window.clearLiveFridaEvents();
+  showToast('Dynamic output and live Frida logs cleared.', 'info');
 };
 
 window.copyFridaFeed = function () {

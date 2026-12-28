@@ -73,13 +73,98 @@ class FileHandler:
         logger.info(f"Cleaned up: {path}")
 
     @staticmethod
+    def save_split_uploads(base_stem: str, split_files: list[tuple[str, bytes]]) -> list[Path]:
+        """Save companion split APKs alongside a base APK into an isolated bundle folder."""
+        if not split_files:
+            return []
+        safe_stem = "".join(c for c in base_stem if c.isalnum() or c in "._-") or "bundle"
+        bundle_dir = UPLOAD_DIR / f"_bundle_{safe_stem}"
+        bundle_dir.mkdir(parents=True, exist_ok=True)
+        saved = []
+        for fname, data in split_files:
+            safe_name = "".join(c for c in fname if c.isalnum() or c in "._-")
+            if not safe_name.lower().endswith(".apk"):
+                continue
+            out_path = bundle_dir / safe_name
+            out_path.write_bytes(data)
+            saved.append(out_path)
+            logger.info(f"Saved split APK: {out_path} ({len(data)} bytes)")
+        return saved
+
+    @staticmethod
+    def resolve_android_bundle(file_path: Path, extra_splits: Optional[list[Path]] = None) -> tuple[Path, list[Path]]:
+        """
+        Resolve a single .apk, a .apk + companion split APKs, or an .xapk/.apks archive
+        into (base_apk_path, [base_apk_path, *split_apk_paths]).
+        """
+        ext = file_path.suffix.lower()
+        extras = [p for p in (extra_splits or []) if p and p.exists() and p != file_path]
+
+        if ext in (".xapk", ".apks") and zipfile.is_zipfile(file_path):
+            bundle_dir = UPLOAD_DIR / f"_bundle_{file_path.stem}"
+            bundle_dir.mkdir(parents=True, exist_ok=True)
+            extracted_apks: list[Path] = []
+            base_candidate: Optional[Path] = None
+            manifest_base_rel: Optional[str] = None
+            try:
+                with zipfile.ZipFile(str(file_path), "r") as zf:
+                    if "manifest.json" in zf.namelist():
+                        try:
+                            import json
+                            meta = json.loads(zf.read("manifest.json").decode("utf-8", errors="ignore"))
+                            for item in meta.get("split_apks", []):
+                                if isinstance(item, dict) and item.get("id") == "base" and item.get("file"):
+                                    manifest_base_rel = str(item["file"]).replace("\\", "/")
+                                    break
+                        except Exception:
+                            pass
+
+                    root_resolved = bundle_dir.resolve()
+                    for member in zf.namelist():
+                        if not member.lower().endswith(".apk") or member.endswith("/"):
+                            continue
+                        safe_rel = Path(member).name
+                        dest = (bundle_dir / safe_rel).resolve()
+                        if not dest.is_relative_to(root_resolved):
+                            continue
+                        with zf.open(member) as src, open(dest, "wb") as dst:
+                            shutil.copyfileobj(src, dst)
+                        extracted_apks.append(dest)
+                        norm_m = member.replace("\\", "/")
+                        if manifest_base_rel and (norm_m == manifest_base_rel or dest.name == Path(manifest_base_rel).name):
+                            base_candidate = dest
+            except Exception as e:
+                logger.warning(f"Failed unpacking bundle archive {file_path.name}: {e}")
+
+            if extracted_apks:
+                if base_candidate is None:
+                    def _base_score(p: Path):
+                        nm = p.name.lower()
+                        is_split_name = ("split_config" in nm or nm.startswith("config.") or ".config." in nm)
+                        exact_base = (nm in ("base.apk", "base-master.apk") or "base" in nm)
+                        return (1 if not is_split_name else 0, 1 if exact_base else 0, p.stat().st_size)
+                    base_candidate = max(extracted_apks, key=_base_score)
+                ordered = [base_candidate] + [p for p in extracted_apks if p != base_candidate]
+                logger.info(f"Resolved bundle {file_path.name}: base={base_candidate.name}, splits={len(ordered) - 1}")
+                return base_candidate, ordered
+
+        if extras:
+            all_apks = [file_path] + extras
+            base_candidate = next(
+                (p for p in all_apks if "split_config" not in p.name.lower() and not p.name.lower().startswith("config.")),
+                file_path,
+            )
+            ordered = [base_candidate] + [p for p in all_apks if p != base_candidate]
+            return base_candidate, ordered
+
+        return file_path, [file_path]
+
+    @staticmethod
     def get_file_type(file_path: Path) -> str:
         """Determine platform from file extension."""
         ext = file_path.suffix.lower()
-        if ext == ".apk":
+        if ext in (".apk", ".xapk", ".apks"):
             return "android"
         elif ext == ".ipa":
             return "ios"
-        elif ext == ".xapk":
-            return "android"
         return "unknown"

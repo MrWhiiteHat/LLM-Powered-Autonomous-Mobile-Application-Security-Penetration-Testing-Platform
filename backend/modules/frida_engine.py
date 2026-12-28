@@ -35,86 +35,235 @@ except ImportError:
 
 _HOOK_CIPHER = """
 (function() {
-    var Cipher = Java.use('javax.crypto.Cipher');
-    Cipher.init.overload('int', 'java.security.Key').implementation = function(opmode, key) {
-        var algo = this.getAlgorithm();
-        var keyBytes = key.getEncoded();
-        var keyHex = '';
-        for (var i = 0; i < keyBytes.length; i++) {
-            var b = (keyBytes[i] & 0xff).toString(16);
-            keyHex += ('0' + b).slice(-2);
+    function bytesToHex(bytes) {
+        if (!bytes) return '';
+        var hex = '';
+        var len = Math.min(bytes.length, 48);
+        for (var i = 0; i < len; i++) {
+            var b = (bytes[i] & 0xff).toString(16);
+            hex += ('0' + b).slice(-2);
         }
-        send({type: 'cipher_init', data: {algorithm: algo, opmode: opmode, key_hex: keyHex}});
-        return this.init(opmode, key);
-    };
+        return hex;
+    }
+    function bytesToPrintableAscii(bytes) {
+        if (!bytes || bytes.length < 6) return '';
+        var out = '';
+        var len = Math.min(bytes.length, 64);
+        for (var i = 0; i < len; i++) {
+            var c = bytes[i] & 0xff;
+            if (c < 32 || c > 126) return '';
+            out += String.fromCharCode(c);
+        }
+        return out;
+    }
+    try {
+        var Cipher = Java.use('javax.crypto.Cipher');
+        var overloads = [
+            ['int', 'java.security.Key'],
+            ['int', 'java.security.Key', 'java.security.spec.AlgorithmParameterSpec'],
+            ['int', 'java.security.Key', 'java.security.AlgorithmParameters'],
+            ['int', 'java.security.Key', 'java.security.spec.AlgorithmParameterSpec', 'java.security.SecureRandom']
+        ];
+        overloads.forEach(function(sig) {
+            try {
+                var m = Cipher.init.overload.apply(Cipher.init, sig);
+                m.implementation = function() {
+                    var opmode = arguments[0];
+                    var key = arguments[1];
+                    var algo = '';
+                    try { algo = this.getAlgorithm() || 'unknown'; } catch(_) { algo = 'unknown'; }
+                    var keyBytes = null;
+                    try { if (key) keyBytes = key.getEncoded(); } catch(_) {}
+                    send({type: 'cipher_init', data: {api: 'Cipher.init', algorithm: algo, opmode: opmode, key_hex: bytesToHex(keyBytes), key_ascii: bytesToPrintableAscii(keyBytes)}});
+                    return m.apply(this, arguments);
+                };
+            } catch(_) {}
+        });
+    } catch(_) {}
+    try {
+        var SecretKeySpec = Java.use('javax.crypto.spec.SecretKeySpec');
+        SecretKeySpec.$init.overload('[B', 'java.lang.String').implementation = function(keyBytes, algo) {
+            send({type: 'cipher_init', data: {api: 'SecretKeySpec', algorithm: algo || 'unknown', key_hex: bytesToHex(keyBytes), key_ascii: bytesToPrintableAscii(keyBytes)}});
+            return this.$init(keyBytes, algo);
+        };
+    } catch(_) {}
+    try {
+        var MessageDigest = Java.use('java.security.MessageDigest');
+        MessageDigest.getInstance.overload('java.lang.String').implementation = function(algo) {
+            send({type: 'cipher_init', data: {api: 'MessageDigest.getInstance', algorithm: algo || 'unknown'}});
+            return this.getInstance(algo);
+        };
+    } catch(_) {}
 })();
 """
 
 _HOOK_SSL_VERIFIER = """
 (function() {
-    var HttpsURLConnection = Java.use('javax.net.ssl.HttpsURLConnection');
-    HttpsURLConnection.setHostnameVerifier.implementation = function(verifier) {
-        send({type: 'ssl_bypass', data: {verifier_class: verifier.$className, message: 'Custom HostnameVerifier set — potential SSL bypass'}});
-        return this.setHostnameVerifier(verifier);
-    };
+    try {
+        var HttpsURLConnection = Java.use('javax.net.ssl.HttpsURLConnection');
+        try {
+            HttpsURLConnection.setHostnameVerifier.implementation = function(verifier) {
+                var cname = verifier ? verifier.$className : 'unknown';
+                send({type: 'ssl_bypass', data: {api: 'setHostnameVerifier', verifier_class: cname, message: 'Custom HostnameVerifier set — potential SSL bypass'}});
+                return this.setHostnameVerifier(verifier);
+            };
+        } catch(_) {}
+        try {
+            HttpsURLConnection.setDefaultHostnameVerifier.implementation = function(verifier) {
+                var cname = verifier ? verifier.$className : 'unknown';
+                send({type: 'ssl_bypass', data: {api: 'setDefaultHostnameVerifier', verifier_class: cname, message: 'Global default HostnameVerifier overridden — potential SSL bypass'}});
+                return this.setDefaultHostnameVerifier(verifier);
+            };
+        } catch(_) {}
+    } catch(_) {}
+    try {
+        var SSLContext = Java.use('javax.net.ssl.SSLContext');
+        SSLContext.init.overload('[Ljavax.net.ssl.KeyManager;', '[Ljavax.net.ssl.TrustManager;', 'java.security.SecureRandom').implementation = function(km, tm, sr) {
+            if (tm && tm.length > 0 && tm[0]) {
+                var tmClass = tm[0].$className || 'custom';
+                if (tmClass.indexOf('com.android.org.conscrypt.') !== 0 && tmClass.indexOf('sun.security.') !== 0) {
+                    send({type: 'ssl_bypass', data: {api: 'SSLContext.init', verifier_class: tmClass, message: 'Custom X509TrustManager passed to SSLContext.init — verify certificate validation'}});
+                }
+            }
+            return this.init(km, tm, sr);
+        };
+    } catch(_) {}
+    try {
+        var SslErrorHandler = Java.use('android.webkit.SslErrorHandler');
+        SslErrorHandler.proceed.implementation = function() {
+            send({type: 'ssl_bypass', data: {api: 'SslErrorHandler.proceed', verifier_class: 'SslErrorHandler', message: 'WebViewClient proceeded past SSL certificate error'}});
+            return this.proceed();
+        };
+    } catch(_) {}
 })();
 """
 
 _HOOK_SQL_QUERY = """
 (function() {
-    var SQLiteDatabase = Java.use('android.database.sqlite.SQLiteDatabase');
-    SQLiteDatabase.rawQuery.overload('java.lang.String', '[Ljava.lang.String;').implementation = function(sql, args) {
-        var argsStr = args ? Java.use('java.util.Arrays').toString(args) : 'null';
-        send({type: 'sql_query', data: {query: sql, args: argsStr}});
-        return this.rawQuery(sql, args);
-    };
+    try {
+        var SQLiteDatabase = Java.use('android.database.sqlite.SQLiteDatabase');
+        try {
+            SQLiteDatabase.rawQuery.overload('java.lang.String', '[Ljava.lang.String;').implementation = function(sql, args) {
+                var argsStr = args ? Java.use('java.util.Arrays').toString(args) : 'null';
+                send({type: 'sql_query', data: {api: 'rawQuery', query: sql, args: argsStr}});
+                return this.rawQuery(sql, args);
+            };
+        } catch(_) {}
+        try {
+            SQLiteDatabase.rawQuery.overload('java.lang.String', '[Ljava.lang.String;', 'android.os.CancellationSignal').implementation = function(sql, args, sig) {
+                var argsStr = args ? Java.use('java.util.Arrays').toString(args) : 'null';
+                send({type: 'sql_query', data: {api: 'rawQuery', query: sql, args: argsStr}});
+                return this.rawQuery(sql, args, sig);
+            };
+        } catch(_) {}
+        try {
+            SQLiteDatabase.execSQL.overload('java.lang.String').implementation = function(sql) {
+                send({type: 'sql_query', data: {api: 'execSQL', query: sql, args: 'null'}});
+                return this.execSQL(sql);
+            };
+        } catch(_) {}
+        try {
+            SQLiteDatabase.execSQL.overload('java.lang.String', '[Ljava.lang.Object;').implementation = function(sql, args) {
+                var argsStr = args ? Java.use('java.util.Arrays').toString(args) : 'null';
+                send({type: 'sql_query', data: {api: 'execSQL', query: sql, args: argsStr}});
+                return this.execSQL(sql, args);
+            };
+        } catch(_) {}
+    } catch(_) {}
 })();
 """
 
 _HOOK_WEBVIEW = """
 (function() {
-    var WebView = Java.use('android.webkit.WebView');
-    WebView.loadUrl.overload('java.lang.String').implementation = function(url) {
-        send({type: 'webview_load', data: {url: url}});
-        return this.loadUrl(url);
-    };
+    try {
+        var WebView = Java.use('android.webkit.WebView');
+        try {
+            WebView.loadUrl.overload('java.lang.String').implementation = function(url) {
+                send({type: 'webview_load', data: {api: 'loadUrl', url: url}});
+                return this.loadUrl(url);
+            };
+        } catch(_) {}
+        try {
+            WebView.loadUrl.overload('java.lang.String', 'java.util.Map').implementation = function(url, headers) {
+                send({type: 'webview_load', data: {api: 'loadUrl', url: url}});
+                return this.loadUrl(url, headers);
+            };
+        } catch(_) {}
+        try {
+            WebView.addJavascriptInterface.overload('java.lang.Object', 'java.lang.String').implementation = function(obj, name) {
+                var bridgeCls = obj ? obj.$className : 'unknown';
+                send({type: 'webview_load', data: {api: 'addJavascriptInterface', url: name, bridge_class: bridgeCls}});
+                return this.addJavascriptInterface(obj, name);
+            };
+        } catch(_) {}
+        try {
+            WebView.evaluateJavascript.overload('java.lang.String', 'android.webkit.ValueCallback').implementation = function(script, cb) {
+                send({type: 'webview_load', data: {api: 'evaluateJavascript', url: 'javascript:' + String(script || '').slice(0, 120)}});
+                return this.evaluateJavascript(script, cb);
+            };
+        } catch(_) {}
+    } catch(_) {}
 })();
 """
 
 _HOOK_SHARED_PREFS = """
 (function() {
-    var Editor = Java.use('android.content.SharedPreferences$Editor');
-    Editor.putString.implementation = function(key, value) {
-        send({type: 'shared_prefs_write', data: {key: key, value: value}});
-        return this.putString(key, value);
-    };
+    ['android.app.SharedPreferencesImpl$EditorImpl', 'android.content.SharedPreferences$Editor'].forEach(function(cls) {
+        try {
+            var Editor = Java.use(cls);
+            if (Editor && Editor.putString) {
+                Editor.putString.overload('java.lang.String', 'java.lang.String').implementation = function(key, value) {
+                    send({type: 'shared_prefs_write', data: {api: cls, key: key, value: value}});
+                    return this.putString(key, value);
+                };
+            }
+        } catch(_) {}
+    });
 })();
 """
 
 _HOOK_FILE_ACCESS = """
 (function() {
-    var File = Java.use('java.io.File');
-    File.$init.overload('java.lang.String').implementation = function(path) {
-        if (path && (path.indexOf('/sdcard') !== -1 || path.indexOf('/storage/emulated') !== -1 || path.indexOf('external') !== -1)) {
-            send({type: 'file_access', data: {path: path}});
-        }
-        return this.$init(path);
-    };
+    try {
+        var File = Java.use('java.io.File');
+        File.$init.overload('java.lang.String').implementation = function(path) {
+            if (path && (path.indexOf('/sdcard') !== -1 || path.indexOf('/storage/emulated') !== -1 || path.indexOf('external') !== -1)) {
+                send({type: 'file_access', data: {api: 'File.$init', path: path}});
+            }
+            return this.$init(path);
+        };
+    } catch(_) {}
+    try {
+        var ContextWrapper = Java.use('android.content.ContextWrapper');
+        ContextWrapper.openFileOutput.overload('java.lang.String', 'int').implementation = function(name, mode) {
+            if ((mode & 3) !== 0 || /(token|secret|key|cred|pass|session|auth|pin)/i.test(String(name || ''))) {
+                send({type: 'file_access', data: {api: 'openFileOutput', path: name, mode: mode}});
+            }
+            return this.openFileOutput(name, mode);
+        };
+    } catch(_) {}
 })();
 """
 
 _HOOK_LOG_SECRETS = """
 (function() {
-    var sensitivePattern = /(password|secret|token|key|credential|session|auth|bearer|api_key)/i;
-    var Log = Java.use('android.util.Log');
-    ['d', 'e', 'i', 'w', 'v'].forEach(function(level) {
-        Log[level].overload('java.lang.String', 'java.lang.String').implementation = function(tag, msg) {
-            if (sensitivePattern.test(tag) || sensitivePattern.test(msg)) {
-                send({type: 'log_secret', data: {level: level, tag: tag, message: msg}});
-            }
-            return this[level](tag, msg);
-        };
-    });
+    try {
+        var sensitivePattern = /(password|secret|token|key|credential|session|auth|bearer|api_key|pin|cvv)/i;
+        var systemTagIgnore = /^(ActivityThread|ViewRootImpl|OpenGLRenderer|Choreographer|InsetsController|InputMethodManager|SurfaceControl|WindowManager|Looper|AssistStructure)/;
+        var Log = Java.use('android.util.Log');
+        ['d', 'e', 'i', 'w', 'v'].forEach(function(level) {
+            try {
+                Log[level].overload('java.lang.String', 'java.lang.String').implementation = function(tag, msg) {
+                    var tagStr = String(tag || '');
+                    var msgStr = String(msg || '');
+                    if (!systemTagIgnore.test(tagStr) && (sensitivePattern.test(tagStr) || sensitivePattern.test(msgStr))) {
+                        send({type: 'log_secret', data: {level: level, tag: tagStr, message: msgStr}});
+                    }
+                    return this[level](tag, msg);
+                };
+            } catch(_) {}
+        });
+    } catch(_) {}
 })();
 """
 
@@ -149,19 +298,37 @@ def _get_java_bridge_shim() -> str:
 
 
 def build_combined_frida_script(hooks=None) -> str:
-    """Build an executable Frida JS agent script with Frida 17+ Java bridge compatibility."""
+    """Build an executable Frida JS agent script that injects each hook one by one with Frida 17+ Java bridge compatibility."""
     selected = list(hooks) if hooks is not None else list(_ALL_HOOKS)
     shim = _get_java_bridge_shim()
     parts = []
     if shim:
         parts.append("if (typeof Java === 'undefined') {\n" + shim + "\n}\n")
-    parts.append("Java.perform(function() {\n")
-    for hook_name, hook_js in selected:
-        parts.append(f"  // --- {hook_name} ---\n")
+
+    parts.append("var _msaHookSteps = [\n")
+    for idx, (hook_name, hook_js) in enumerate(selected, 1):
         parts.append(
-            f"  try {{\n{hook_js}\n  }} catch(e) {{ send({{type: 'hook_error', data: {{hook: '{hook_name}', error: e.toString()}}}}); }}\n"
+            f"  {{ name: '{hook_name}', step: {idx}, total: {len(selected)}, fn: function() {{\n{hook_js}\n  }} }},\n"
         )
-    parts.append("});\n")
+    parts.append("];\n")
+    parts.append("""
+(function _injectOneByOne(i) {
+    if (i >= _msaHookSteps.length) {
+        send({type: 'session', data: {message: 'All ' + _msaHookSteps.length + ' Frida runtime hooks active sequentially'}});
+        return;
+    }
+    var item = _msaHookSteps[i];
+    Java.perform(function() {
+        try {
+            item.fn();
+            send({type: 'hook_ready', data: {hook: item.name, step: item.step, total: item.total, message: '[' + item.step + '/' + item.total + '] Hook injected: ' + item.name}});
+        } catch(e) {
+            send({type: 'hook_error', data: {hook: item.name, step: item.step, total: item.total, error: e.toString()}});
+        }
+    });
+    setTimeout(function() { _injectOneByOne(i + 1); }, 180);
+})(0);
+""")
     return "".join(parts)
 
 
@@ -248,15 +415,17 @@ def ensure_frida_server(adb_path: str, serial: Optional[str] = None) -> bool:
 class FridaInstrumenter:
     """Deploy, attach, hook, and collect runtime security findings via Frida."""
 
-    def __init__(self, apk_path: Path, package_name: str, on_event=None):
+    def __init__(self, apk_path: Path, package_name: str, on_event=None, split_apks: list[Path] = None):
         self.apk_path = apk_path
         self.package_name = package_name
         self.on_event = on_event
+        self.split_apks = [Path(p) for p in (split_apks or []) if p and Path(p).exists()]
         # Never uninstall an app which was already present on the test device.
         # This is especially important when an install attempt fails: the old
         # implementation always called ``adb uninstall`` from ``finally``.
         self._package_was_present = False
         self._installed_by_session = False
+        self._hooks_injected = False
         self.findings = []
         self.hooks_log = []
         self.runtime_data = {
@@ -268,6 +437,18 @@ class FridaInstrumenter:
             "file_accesses": [],
             "log_leaks": [],
         }
+
+    def _emit_live(self, msg_type: str, message: str, severity: str = "info", extra: dict = None):
+        """Stream structured lifecycle and instrumentation status logs to Live Frida Lab."""
+        if not callable(self.on_event):
+            return
+        data = {"message": message, "severity": severity}
+        if extra:
+            data.update(extra)
+        try:
+            self.on_event({"type": msg_type, "data": data})
+        except Exception:
+            pass
 
     # ------------------------------------------------------------------
     # Availability check
@@ -401,8 +582,83 @@ class FridaInstrumenter:
             logger.warning(f"Auto-patching minSdkVersion failed: {e}")
         return None
 
+    @staticmethod
+    def _filter_splits_for_device(adb_path: str, apks: list[Path]) -> list[Path]:
+        """Keep base APK + non-ABI splits + ABI splits matching connected device abilist."""
+        if len(apks) <= 1:
+            return apks
+        base = apks[0]
+        splits = apks[1:]
+        abilist = []
+        try:
+            res = subprocess.run(
+                [adb_path, "shell", "getprop", "ro.product.cpu.abilist"],
+                capture_output=True, text=True, timeout=6, encoding="utf-8", errors="replace",
+            )
+            abilist = [a.strip().lower().replace("-", "_") for a in res.stdout.split(",") if a.strip()]
+        except Exception:
+            pass
+        known_abis = ("arm64_v8a", "armeabi_v7a", "armeabi", "x86_64", "x86")
+        filtered = [base]
+        for sp in splits:
+            nm = sp.name.lower().replace("-", "_")
+            matched_abi = [ab for ab in known_abis if ab in nm]
+            if not matched_abi or not abilist or any(ab in abilist for ab in matched_abi):
+                filtered.append(sp)
+        return filtered
+
+    @staticmethod
+    def _apk_has_libs_or_pure_java(apk_path: Path) -> bool:
+        """True if APK already bundles native lib/*.so OR does not invoke System.loadLibrary."""
+        try:
+            with zipfile.ZipFile(str(apk_path), "r") as zf:
+                names = zf.namelist()
+                if any(n.startswith("lib/") and n.endswith(".so") for n in names):
+                    return True
+                for n in names:
+                    if n.endswith(".dex") and b"loadLibrary" in zf.read(n):
+                        return False
+            return True
+        except Exception:
+            return False
+
+    def _patch_split_requirements(self, apk_path: Path) -> Optional[Path]:
+        """Strip split-bundle requirements from AndroidManifest.xml and resign when only density/locale splits were referenced."""
+        try:
+            import tempfile
+            patched_apk = Path(tempfile.gettempdir()) / f"msa_nosplit_{apk_path.name}"
+            with zipfile.ZipFile(str(apk_path), "r") as zin:
+                manifest = zin.read("AndroidManifest.xml")
+                for s_old, s_new in [
+                    ("requiredSplitTypes", "optionalSplitTypes"),
+                    ("isSplitRequired", "isSplitDisabled"),
+                    ("com.android.vending.splits.required", "com.android.vending.splits.disabled"),
+                    ("base__abi,base__density", "                       "),
+                ]:
+                    for enc in ("utf-8", "utf-16le"):
+                        b_old, b_new = s_old.encode(enc), s_new.encode(enc)
+                        if len(b_old) == len(b_new):
+                            manifest = manifest.replace(b_old, b_new)
+                with zipfile.ZipFile(str(patched_apk), "w") as zout:
+                    for item in zin.infolist():
+                        if item.filename.startswith("META-INF/"):
+                            continue
+                        zout.writestr(item, manifest if item.filename == "AndroidManifest.xml" else zin.read(item.filename))
+            apksigner_path = self._get_apksigner_path()
+            keystore = self._get_debug_keystore()
+            if apksigner_path and keystore:
+                subprocess.run(
+                    [apksigner_path, "sign", "--ks", str(keystore), "--ks-pass", "pass:android", str(patched_apk)],
+                    capture_output=True, text=True, shell=True, timeout=60,
+                    encoding="utf-8", errors="replace",
+                )
+                return patched_apk
+        except Exception as e:
+            logger.debug(f"Split requirement patch failed: {e}")
+        return None
+
     def _ensure_device_ready(self, adb_path: str):
-        """Ensure device has root access, permissive SELinux, and running frida-server."""
+        """Wait for Android package service if newly booted, then ensure root, SELinux, and frida-server."""
         serial = None
         try:
             dev_res = subprocess.run(
@@ -416,6 +672,30 @@ class FridaInstrumenter:
                     break
         except Exception:
             pass
+
+        base = [adb_path, "-s", serial] if serial else [adb_path]
+        # If emulator was just launched, wait up to 35s for PackageManager (`pm path android`) to come online
+        deadline = time.monotonic() + 35
+        boot_notified = False
+        while time.monotonic() < deadline:
+            try:
+                boot_chk = subprocess.run(
+                    base + ["shell", "getprop", "sys.boot_completed"],
+                    capture_output=True, text=True, timeout=4, encoding="utf-8", errors="replace"
+                )
+                pm_chk = subprocess.run(
+                    base + ["shell", "pm", "path", "android"],
+                    capture_output=True, text=True, timeout=5, encoding="utf-8", errors="replace"
+                )
+                if boot_chk.stdout.strip() == "1" and "package:" in pm_chk.stdout:
+                    break
+                if not boot_notified:
+                    boot_notified = True
+                    self._emit_live("adb_check", "Emulator is still booting Android services — waiting for PackageManager...", "info")
+            except Exception:
+                pass
+            time.sleep(2.5)
+
         ensure_frida_server(adb_path, serial=serial)
 
     def _get_apk_min_sdk(self) -> Optional[int]:
@@ -493,32 +773,45 @@ class FridaInstrumenter:
             return {"findings": [], "hooks_log": ["Frida not available"], "runtime_data": {}}
 
         if not self.is_available():
-            return {"findings": [], "hooks_log": ["No ADB device connected"], "runtime_data": {}}
+            self._emit_live("adb_check", "No live ADB emulator/device detected — switching to static dynamic-probe heuristics.", "warn")
+            return {"findings": [], "hooks_log": ["No ADB device connected"], "runtime_data": {}, "executed": False}
+
+        self._emit_live("adb_check", f"ADB device detected — preparing Frida instrumentation for {self.package_name}", "info")
 
         try:
             installed = self._install_apk()
             if not installed:
                 logger.info("APK installation or compatibility check did not permit dynamic instrumentation; continuing with static analysis.")
+                self._emit_live("apk_install", self.hooks_log[-1] if self.hooks_log else "APK install did not permit Frida hooking", "warn")
                 return {
                     "findings": self.findings,
                     "hooks_log": self.hooks_log,
                     "runtime_data": self.runtime_data,
+                    "executed": False,
                 }
+            install_note = self.hooks_log[-1] if self.hooks_log else f"APK ready on device ({self.apk_path.name})"
+            self._emit_live("apk_install", install_note, "info")
             time.sleep(2)
             if not self._launch_app():
                 logger.warning("App did not stay running after launch; skipping Frida attachment.")
+                self._emit_live("app_launch", self.hooks_log[-1] if self.hooks_log else "App failed to remain running", "warn")
                 return {
                     "findings": self.findings,
                     "hooks_log": self.hooks_log,
                     "runtime_data": self.runtime_data,
+                    "executed": False,
                 }
+            self._emit_live("app_launch", self.hooks_log[-1] if self.hooks_log else f"Launched {self.package_name}", "info")
 
             # Give the app a moment to start
             time.sleep(3)
 
             device = self._get_device()
             if device is None:
-                return {"findings": [], "hooks_log": ["Failed to get Frida USB device"], "runtime_data": {}}
+                self._emit_live("frida_attach", "Failed to acquire Frida USB transport handle", "warn")
+                return {"findings": [], "hooks_log": ["Failed to get Frida USB device"], "runtime_data": {}, "executed": False}
+
+            self._emit_live("frida_attach", f"Frida USB transport acquired ({device.name}) — resolving target process", "info")
 
             # Run attach/hook in a daemon thread with a hard timeout so that
             # blocking Frida calls (device.spawn, device.attach) can never
@@ -536,10 +829,12 @@ class FridaInstrumenter:
                     f"abandoning hung thread and continuing scan."
                 )
                 self.hooks_log.append(f"Frida timed out after {hard_deadline}s")
+                self._emit_live("frida_summary", f"Frida collection window exceeded {hard_deadline}s hard limit", "warn")
 
         except Exception as e:
             logger.error(f"Frida instrumentation error: {e}")
             self.hooks_log.append(f"Error: {e}")
+            self._emit_live("hook_error", str(e), "warn", {"hook": "instrument", "error": str(e)})
         finally:
             # Best-effort cleanup; don't let exceptions here mask real errors
             try:
@@ -551,6 +846,7 @@ class FridaInstrumenter:
             "findings": self.findings,
             "hooks_log": self.hooks_log,
             "runtime_data": self.runtime_data,
+            "executed": bool(getattr(self, "_hooks_injected", False)),
         }
 
     # ------------------------------------------------------------------
@@ -593,19 +889,86 @@ class FridaInstrumenter:
             )
             self._package_was_present = existing.returncode == 0 and bool(existing.stdout.strip())
 
-            result = subprocess.run(
-                [adb_path, "install", "-r", "-d", str(install_target)],
-                capture_output=True, text=True, timeout=120,
-                encoding="utf-8", errors="replace",
-            )
+            if self.split_apks and len(self.split_apks) > 1:
+                # Multi-APK App Bundle install via adb install-multiple
+                ordered_splits = [Path(install_target)] + [
+                    p for p in self.split_apks if p.resolve() != Path(self.apk_path).resolve()
+                ]
+                ordered_splits = self._filter_splits_for_device(adb_path, ordered_splits)
+                install_cmd = [adb_path, "install-multiple", "-r", "-d", "-g"]
+                if device_sdk and device_sdk >= 34:
+                    install_cmd.append("--bypass-low-target-sdk-block")
+                install_cmd.extend(str(p) for p in ordered_splits)
+                logger.info(f"Installing split bundle ({len(ordered_splits)} APKs via install-multiple)...")
+                result = subprocess.run(
+                    install_cmd,
+                    capture_output=True, text=True, timeout=180,
+                    encoding="utf-8", errors="replace",
+                )
+                if result.returncode != 0 and any(tok in (result.stderr + result.stdout).lower() for tok in ("unknown option", "permission")):
+                    fb_cmd = [adb_path, "install-multiple", "-r", "-d"] + [str(p) for p in ordered_splits]
+                    result = subprocess.run(
+                        fb_cmd, capture_output=True, text=True, timeout=180,
+                        encoding="utf-8", errors="replace",
+                    )
+            else:
+                install_cmd = [adb_path, "install", "-r", "-d", "-g"]
+                if device_sdk and device_sdk >= 34:
+                    install_cmd.append("--bypass-low-target-sdk-block")
+                install_cmd.append(str(install_target))
+
+                result = subprocess.run(
+                    install_cmd,
+                    capture_output=True, text=True, timeout=120,
+                    encoding="utf-8", errors="replace",
+                )
+                if result.returncode != 0 and any(tok in (result.stderr + result.stdout).lower() for tok in ("unknown option", "permission")):
+                    fallback_cmd = [adb_path, "install", "-r", "-d"]
+                    if device_sdk and device_sdk >= 34 and "--bypass-low-target-sdk-block" not in (result.stderr + result.stdout).lower():
+                        fallback_cmd.append("--bypass-low-target-sdk-block")
+                    fallback_cmd.append(str(install_target))
+                    result = subprocess.run(
+                        fallback_cmd,
+                        capture_output=True, text=True, timeout=120,
+                        encoding="utf-8", errors="replace",
+                    )
+
+            # Auto-fallback for density/lang-only split APKs that ALREADY bundle their native lib/*.so (or don't use loadLibrary)
+            if result.returncode != 0 and "INSTALL_FAILED_MISSING_SPLIT" in (result.stderr + result.stdout):
+                has_native_or_pure_java = self._apk_has_libs_or_pure_java(Path(install_target))
+                if has_native_or_pure_java:
+                    nosplit_apk = self._patch_split_requirements(Path(install_target))
+                    if nosplit_apk and nosplit_apk.exists():
+                        retry_cmd = [adb_path, "install", "-r", "-d", "-g"]
+                        if device_sdk and device_sdk >= 34:
+                            retry_cmd.append("--bypass-low-target-sdk-block")
+                        retry_cmd.append(str(nosplit_apk))
+                        result = subprocess.run(
+                            retry_cmd, capture_output=True, text=True, timeout=120,
+                            encoding="utf-8", errors="replace",
+                        )
+
             if result.returncode == 0:
-                logger.info("APK installed successfully")
-                self.hooks_log.append("APK installed")
+                msg = f"Installed split bundle ({len(ordered_splits)} APKs)" if (self.split_apks and len(self.split_apks) > 1) else "APK installed"
+                logger.info(f"{msg} successfully")
+                self.hooks_log.append(msg)
                 self._installed_by_session = True
                 return True
             else:
                 error = (result.stderr or result.stdout).strip()
-                if "INSTALL_FAILED_OLDER_SDK" in error:
+                if (
+                    ("INSTALL_FAILED_UPDATE_INCOMPATIBLE" in error or "INSTALL_FAILED_VERSION_DOWNGRADE" in error or "INSTALL_FAILED_MISSING_SPLIT" in error)
+                    and self._package_was_present
+                ):
+                    message = (
+                        f"Pre-installed {self.package_name} already exists on emulator (signature/split mismatch) — "
+                        f"preserving system app and attaching Frida directly to installed package."
+                    )
+                    logger.info(message)
+                    self.hooks_log.append(message)
+                    self._installed_by_session = False
+                    return True
+                elif "INSTALL_FAILED_OLDER_SDK" in error:
                     message = (
                         "APK requires a newer Android API level than the connected device; "
                         "dynamic instrumentation skipped. Use an emulator/device that meets the APK minSdkVersion."
@@ -614,9 +977,8 @@ class FridaInstrumenter:
                     self.hooks_log.append(message)
                 elif "INSTALL_FAILED_MISSING_SPLIT" in error:
                     message = (
-                        "Dynamic analysis gracefully bypassed: Target APK is a split base bundle "
-                        "(missing required native architecture .so split from Google Play App Bundle). "
-                        "Android OS requires all split APKs for device execution; static, AST, and API analysis are 100% complete."
+                        "Dynamic analysis bypassed: This .apk is an incomplete Play Bundle base split (no native .so libraries bundled). "
+                        "Upload the complete .xapk / .apks bundle, select base + split APKs together, or upload a standalone APK."
                     )
                     logger.info(message)
                     self.hooks_log.append(message)
@@ -685,8 +1047,8 @@ class FridaInstrumenter:
                 self.hooks_log.append(message)
                 return False
 
-            # A process can take a moment to appear
-            for _ in range(5):
+            # A process can take up to ~12s on cold ART startup (especially Android 14 emulators)
+            for _ in range(14):
                 pid_result = subprocess.run(
                     [adb_path, "shell", "pidof", self.package_name],
                     capture_output=True, text=True, timeout=10,
@@ -754,12 +1116,45 @@ class FridaInstrumenter:
                         encoding="utf-8", errors="replace"
                     )
                     pids = pid_res.stdout.strip().split()
+                    if not pids and attempt >= 2 and adb_path:
+                        # Safely re-poke launcher via monkey/cmd without letting timeout abort attach retry
+                        try:
+                            subprocess.run(
+                                [adb_path, "shell", "monkey", "-p", self.package_name, "-c", "android.intent.category.LAUNCHER", "1"],
+                                capture_output=True, text=True, timeout=10, encoding="utf-8", errors="replace",
+                            )
+                        except Exception:
+                            pass
+                        time.sleep(1.2)
+                        pid_res2 = subprocess.run(
+                            [adb_path, "shell", "pidof", target_proc_name],
+                            capture_output=True, text=True, timeout=5,
+                            encoding="utf-8", errors="replace"
+                        )
+                        pids = pid_res2.stdout.strip().split()
+
                     if pids:
                         target_pid = int(pids[0])
                         logger.info(f"Resolved {target_proc_name} to PID {target_pid}, attaching...")
                         session = device.attach(target_pid)
                     else:
-                        session = device.attach(target_proc_name)
+                        # Check Frida enumerate_processes by PID before falling back to string attach
+                        matched_proc = None
+                        try:
+                            for p in device.enumerate_processes():
+                                if p.name == target_proc_name or (target_proc_name in p.name):
+                                    matched_proc = p
+                                    break
+                        except Exception:
+                            matched_proc = None
+                        if matched_proc is not None:
+                            target_pid = matched_proc.pid
+                            logger.info(f"Matched process {matched_proc.name} (PID {target_pid}), attaching...")
+                            session = device.attach(target_pid)
+                        elif attempt >= 5:
+                            session = device.attach(target_proc_name)
+                        else:
+                            raise frida.ProcessNotFoundError(f"unable to find process with name '{target_proc_name}'")
                     logger.info(f"Successfully attached to {target_proc_name}")
                     break
                 except (frida.ProcessNotFoundError, Exception) as attach_err:
@@ -844,32 +1239,92 @@ class FridaInstrumenter:
                 elif message["type"] == "error":
                     logger.debug(f"Frida script error: {message.get('description', '')}")
 
-            script = session.create_script(combined_js)
-            script.on("message", on_message)
-            script.load()
-            logger.info(f"Hooks injected — collecting data for {timeout}s...")
-            self.hooks_log.append(f"{len(_ALL_HOOKS)} hooks injected")
+            resolved_pid = locals().get("target_pid") or locals().get("pid")
+            if resolved_pid is None and session is not None:
+                try:
+                    resolved_pid = getattr(getattr(session, "_impl", None), "pid", None)
+                except Exception:
+                    resolved_pid = None
 
-            # Wait for the collection window
-            time.sleep(timeout)
+            try:
+                script = session.create_script(combined_js)
+                script.on("message", on_message)
+                script.load()
+            except Exception as load_err:
+                if "closed" not in str(load_err).lower():
+                    raise
+                logger.warning(f"Session closed during script.load ({load_err}); re-attaching once...")
+                adb_path = self._get_adb_path()
+                new_dev = self._get_device() or device
+                pid_chk = subprocess.run(
+                    [adb_path, "shell", "pidof", target_proc_name],
+                    capture_output=True, text=True, timeout=5, encoding="utf-8", errors="replace"
+                )
+                pids2 = pid_chk.stdout.strip().split()
+                if pids2:
+                    resolved_pid = int(pids2[0])
+                    session = new_dev.attach(resolved_pid)
+                else:
+                    session = new_dev.attach(target_proc_name)
+                script = session.create_script(combined_js)
+                script.on("message", on_message)
+                script.load()
+            self._hooks_injected = True
+            logger.info(f"Hooks injected — actively stimulating app for {timeout}s...")
+            self.hooks_log.append(f"{len(_ALL_HOOKS)} hooks injected")
+            self._emit_live(
+                "frida_attach",
+                f"Attached live process {target_proc_name}" + (f" (PID {resolved_pid})" if resolved_pid else "") + f" · injecting {len(_ALL_HOOKS)} hooks one by one ({timeout}s window)",
+                "info",
+                {"pid": resolved_pid, "package": target_proc_name},
+            )
+
+            # Actively exercise Activities & UI widgets while hooks listen instead of idle sleep
+            self._stimulate_app(self._get_adb_path(), target_proc_name, timeout)
 
             # Process collected messages
             with messages_lock:
                 for payload in collected_messages:
                     self._process_message(payload)
+            real_intercepts = sum(
+                1 for m in collected_messages
+                if isinstance(m, dict) and m.get("type") not in ("hook_ready", "session", "hook_error")
+            )
+            counts_str = (
+                f"Crypto={len(self.runtime_data['crypto_ops'])}, "
+                f"SSL={len(self.runtime_data['ssl_events'])}, "
+                f"SQL={len(self.runtime_data['sql_queries'])}, "
+                f"WebView={len(self.runtime_data['webview_urls'])}, "
+                f"Prefs={len(self.runtime_data['prefs_writes'])}, "
+                f"Files={len(self.runtime_data['file_accesses'])}, "
+                f"Logs={len(self.runtime_data['log_leaks'])}"
+            )
+            self._emit_live(
+                "frida_summary",
+                f"Frida collection complete ({real_intercepts} runtime intercepts · {counts_str}) -> {len(self.findings)} runtime vulnerabilities",
+                "high" if self.findings else "info",
+            )
 
-            self.hooks_log.append(f"Collected {len(collected_messages)} hook events")
-            logger.info(f"Frida collection complete: {len(collected_messages)} events")
+            self.hooks_log.append(f"Collected {real_intercepts} runtime intercepts ({len(collected_messages)} total events)")
+            logger.info(f"Frida collection complete: {real_intercepts} intercepts ({len(collected_messages)} events)")
 
-        except frida.ProcessNotFoundError:
-            logger.error(f"Process '{target_proc_name}' not found — spawn also failed")
+        except frida.ProcessNotFoundError as pnf_err:
+            logger.error(f"Process '{target_proc_name}' not found — spawn also failed: {pnf_err}")
             self.hooks_log.append(f"Process '{target_proc_name}' not found (spawn failed)")
+            self._emit_live(
+                "hook_error",
+                f"Frida attach/spawn failed for {target_proc_name} (app crashed or exited on device ABI/SDK): {str(pnf_err)[:140]}",
+                "warn",
+                {"hook": "attach", "error": str(pnf_err)},
+            )
         except frida.ServerNotRunningError:
             logger.error("frida-server is not running on the device")
             self.hooks_log.append("frida-server not running")
+            self._emit_live("hook_error", "frida-server is not running on the emulator", "warn", {"hook": "attach", "error": "frida-server not running"})
         except Exception as e:
             logger.error(f"Frida hook/attach error: {e}")
             self.hooks_log.append(f"Hook error: {e}")
+            self._emit_live("hook_error", f"Frida attach/hook error: {e}", "warn", {"hook": "attach", "error": str(e)})
         finally:
             # Run cleanup in daemon threads so dead target processes never block pipeline
             def _safe_unload(s):
@@ -889,100 +1344,369 @@ class FridaInstrumenter:
             if session:
                 threading.Thread(target=_safe_detach, args=(session,), daemon=True).start()
 
+    def _extract_activities(self, adb_path: str, pkg_name: str) -> list:
+        """Discover activity component names declared by the target APK or package."""
+        activities = []
+        aapt = self._get_aapt_path()
+        if aapt and self.apk_path and os.path.isfile(self.apk_path):
+            try:
+                res = subprocess.run(
+                    [aapt, "dump", "xmltree", self.apk_path, "AndroidManifest.xml"],
+                    capture_output=True, text=True, timeout=12,
+                    encoding="utf-8", errors="replace",
+                )
+                in_activity = False
+                for line in res.stdout.splitlines():
+                    stripped = line.strip()
+                    if stripped.startswith("E: activity "):
+                        in_activity = True
+                    elif stripped.startswith("E: "):
+                        in_activity = False
+                    elif in_activity and "android:name(" in stripped and '="' in stripped:
+                        val = stripped.split('="', 1)[1].split('"', 1)[0]
+                        if val and not val.startswith("android."):
+                            comp = f"{pkg_name}{val}" if val.startswith(".") else (val if "." in val else f"{pkg_name}.{val}")
+                            if comp not in activities:
+                                activities.append(comp)
+            except Exception as e:
+                logger.debug(f"aapt activity discovery skipped: {e}")
+
+        if not activities and adb_path:
+            try:
+                dump = subprocess.run(
+                    [adb_path, "shell", "dumpsys", "package", pkg_name],
+                    capture_output=True, text=True, timeout=10,
+                    encoding="utf-8", errors="replace",
+                )
+                for m in re.findall(rf"({re.escape(pkg_name)}/\.[A-Za-z0-9_$.]+|{re.escape(pkg_name)}/[A-Za-z0-9_$.]+)", dump.stdout):
+                    comp = m.split("/", 1)[1]
+                    full = f"{pkg_name}{comp}" if comp.startswith(".") else comp
+                    if "Activity" in full and full not in activities:
+                        activities.append(full)
+            except Exception:
+                pass
+        return activities
+
+    def _stimulate_app(self, adb_path: str, pkg_name: str, timeout: int):
+        """
+        Actively explore UI widgets, input fields, and declared Activities while Frida hooks are attached.
+        Replaces passive waiting so runtime Crypto/SSL/SQL/WebView/Prefs code paths actually execute.
+        """
+        deadline = time.monotonic() + max(10, timeout)
+        # Allow sequential hook injection (7 * ~180ms + JVM warmup) to finish before triggering UI flows
+        time.sleep(min(2.2, max(0.5, deadline - time.monotonic())))
+        if not adb_path or time.monotonic() >= deadline:
+            remaining = max(0.0, deadline - time.monotonic())
+            if remaining > 0:
+                time.sleep(remaining)
+            return
+
+        import xml.etree.ElementTree as ET
+
+        def _dump_and_interact(max_clicks: int = 4, fill_inputs: bool = True) -> int:
+            if time.monotonic() >= deadline - 1.5:
+                return 0
+            try:
+                subprocess.run(
+                    [adb_path, "shell", "uiautomator", "dump", "/sdcard/msa_ui.xml"],
+                    capture_output=True, text=True, timeout=6,
+                    encoding="utf-8", errors="replace",
+                )
+                cat = subprocess.run(
+                    [adb_path, "shell", "cat", "/sdcard/msa_ui.xml"],
+                    capture_output=True, text=True, timeout=5,
+                    encoding="utf-8", errors="replace",
+                )
+                xml_txt = cat.stdout.strip()
+                if not xml_txt.startswith("<"):
+                    return 0
+                root = ET.fromstring(xml_txt)
+            except Exception:
+                return 0
+
+            def _center(bounds_str: str):
+                m = re.match(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", bounds_str or "")
+                if not m:
+                    return None
+                x1, y1, x2, y2 = map(int, m.groups())
+                if x2 <= x1 or y2 <= y1:
+                    return None
+                return (x1 + x2) // 2, (y1 + y2) // 2
+
+            # Fill editable inputs belonging to target package first
+            if fill_inputs:
+                filled = 0
+                for node in root.iter("node"):
+                    if time.monotonic() >= deadline - 1.5 or filled >= 2:
+                        break
+                    if node.attrib.get("package") != pkg_name:
+                        continue
+                    cls_name = node.attrib.get("class", "")
+                    if "EditText" in cls_name:
+                        pt = _center(node.attrib.get("bounds", ""))
+                        if pt:
+                            subprocess.run([adb_path, "shell", "input", "tap", str(pt[0]), str(pt[1])], capture_output=True, timeout=4)
+                            subprocess.run([adb_path, "shell", "input", "text", "msa_test_123"], capture_output=True, timeout=4)
+                            filled += 1
+
+            # Collect clickable nodes belonging to the target package (skip top/system chrome)
+            targets = []
+            for node in root.iter("node"):
+                if node.attrib.get("package") != pkg_name:
+                    continue
+                if node.attrib.get("clickable") == "true" or "Button" in node.attrib.get("class", ""):
+                    pt = _center(node.attrib.get("bounds", ""))
+                    if pt and pt[1] > 120:
+                        label = (node.attrib.get("text") or node.attrib.get("content-desc") or node.attrib.get("resource-id") or "widget").strip()
+                        targets.append((pt[0], pt[1], label[:40]))
+
+            clicks = 0
+            for x, y, label in targets[:max_clicks]:
+                if time.monotonic() >= deadline - 1.2:
+                    break
+                subprocess.run([adb_path, "shell", "input", "tap", str(x), str(y)], capture_output=True, timeout=4)
+                clicks += 1
+                time.sleep(0.55)
+            return clicks
+
+        activities = self._extract_activities(adb_path, pkg_name)
+        self._emit_live(
+            "frida_stimulate",
+            f"Exploring {pkg_name} UI & {len(activities)} declared activities while Frida hooks listen...",
+            "info",
+        )
+
+        # Phase A: Interact with initial launcher screen
+        initial_clicks = _dump_and_interact(max_clicks=4, fill_inputs=True)
+        if initial_clicks:
+            self._emit_live("frida_stimulate", f"Exercised {initial_clicks} interactive UI controls on launcher screen", "info")
+
+        # Phase B: Launch non-launcher activities and exercise their controls
+        visited = 0
+        for comp in activities:
+            if time.monotonic() >= deadline - 3.0 or visited >= 6:
+                break
+            if comp.endswith(".MainActivity"):
+                continue
+            visited += 1
+            subprocess.run(
+                [adb_path, "shell", "am", "start", "-n", f"{pkg_name}/{comp}"],
+                capture_output=True, text=True, timeout=6,
+                encoding="utf-8", errors="replace",
+            )
+            time.sleep(min(1.2, max(0.3, deadline - time.monotonic())))
+            c = _dump_and_interact(max_clicks=3, fill_inputs=True)
+            self._emit_live(
+                "frida_stimulate",
+                f"Triggered Activity {comp.split('.')[-1]} ({c} UI actions executed)",
+                "info",
+            )
+
+        # Phase C: Focused Monkey UI sweep if window budget remains
+        if time.monotonic() < deadline - 5.0:
+            self._emit_live("frida_stimulate", f"Running bounded UI touch/navigation sweep on {pkg_name}...", "info")
+            subprocess.run(
+                [
+                    adb_path, "shell", "monkey", "-p", pkg_name,
+                    "--pct-touch", "75", "--pct-motion", "15", "--pct-nav", "10",
+                    "--ignore-crashes", "--ignore-timeouts", "--throttle", "220", "25",
+                ],
+                capture_output=True, text=True, timeout=min(15, max(4, int(deadline - time.monotonic()))),
+                encoding="utf-8", errors="replace",
+            )
+
+        # Wait cleanly for any trailing async hook callbacks within the configured timeout window
+        tail = min(4.0, max(0.0, deadline - time.monotonic()))
+        if tail > 0:
+            time.sleep(tail)
+
     # ------------------------------------------------------------------
     # Message processing → findings
     # ------------------------------------------------------------------
 
+    def _add_finding(self, finding: dict):
+        """Append a runtime finding while deduplicating identical title+cwe+evidence tuples."""
+        sig = (
+            finding.get("title", ""),
+            finding.get("cwe", ""),
+            finding.get("evidence", ""),
+        )
+        for existing in self.findings:
+            if (existing.get("title", ""), existing.get("cwe", ""), existing.get("evidence", "")) == sig:
+                return
+        self.findings.append(finding)
+
     def _process_message(self, payload: dict):
         """Convert a single Frida hook message into runtime_data entries and findings."""
+        if not isinstance(payload, dict):
+            return
         msg_type = payload.get("type", "")
-        data = payload.get("data", {})
+        data = payload.get("data", {}) or {}
+
+        if msg_type in ("hook_ready", "session"):
+            return
 
         if msg_type == "cipher_init":
             self.runtime_data["crypto_ops"].append(data)
-            algo = data.get("algorithm", "unknown")
-            # Flag weak algorithms
-            weak = any(w in algo.upper() for w in ("DES", "RC4", "ECB", "MD5"))
+            api_name = data.get("api", "Cipher.init")
+            algo = str(data.get("algorithm", "unknown"))
+            algo_upper = algo.upper().strip()
+
+            if api_name == "MessageDigest.getInstance":
+                if any(h in algo_upper for h in ("MD5", "SHA-1", "SHA1", "MD4", "MD2")):
+                    self._add_finding({
+                        "title": f"Runtime Weak Hash Algorithm: {algo}",
+                        "severity": "medium",
+                        "description": f"The application invoked MessageDigest.getInstance('{algo}') at runtime. "
+                                       f"Legacy hash functions like MD5 and SHA-1 are collision-prone.",
+                        "category": "frida-runtime",
+                        "owasp": "M10",
+                        "cwe": "CWE-328",
+                        "evidence": f"MessageDigest.getInstance('{algo}')",
+                        "confidence": "high",
+                    })
+                return
+
+            if api_name == "SecretKeySpec":
+                key_ascii = str(data.get("key_ascii", ""))
+                if len(key_ascii) >= 6:
+                    self._add_finding({
+                        "title": f"Runtime Hardcoded Cryptographic Key ({algo})",
+                        "severity": "high",
+                        "description": f"SecretKeySpec was initialized at runtime with a printable ASCII byte sequence "
+                                       f"for algorithm '{algo}', indicating a static or hardcoded secret key.",
+                        "category": "frida-runtime",
+                        "owasp": "M10",
+                        "cwe": "CWE-321",
+                        "evidence": f"SecretKeySpec({algo}, ascii='{key_ascii[:16]}***')",
+                        "confidence": "high",
+                    })
+                return
+
+            # Flag weak ciphers or bare "AES" (defaults to ECB in Android JCA)
+            weak = any(w in algo_upper for w in ("DES", "RC4", "RC2", "ECB", "MD5", "BLOWFISH")) or algo_upper == "AES"
             if weak:
-                self.findings.append({
+                self._add_finding({
                     "title": f"Runtime Weak Cipher: {algo}",
                     "severity": "high",
-                    "description": f"The application used cipher algorithm '{algo}' at runtime. "
-                                   f"This algorithm is considered weak or insecure.",
+                    "description": f"The application used cipher algorithm '{algo}' at runtime via {api_name}. "
+                                   f"Weak ciphers or ECB mode expose encrypted data to cryptographic attacks.",
                     "category": "frida-runtime",
                     "owasp": "M10",
                     "cwe": "CWE-327",
-                    "evidence": f"Cipher.init() with algorithm={algo}",
+                    "evidence": f"{api_name}() with algorithm={algo}",
                     "confidence": "high",
                 })
 
         elif msg_type == "ssl_bypass":
             self.runtime_data["ssl_events"].append(data)
-            self.findings.append({
-                "title": "Runtime SSL Hostname Verification Bypass",
-                "severity": "critical",
-                "description": (
-                    f"A custom HostnameVerifier ({data.get('verifier_class', 'unknown')}) "
-                    f"was set at runtime. This may disable SSL hostname validation, "
-                    f"enabling Man-in-the-Middle attacks."
-                ),
-                "category": "frida-runtime",
-                "owasp": "M5",
-                "cwe": "CWE-295",
-                "evidence": f"setHostnameVerifier({data.get('verifier_class', 'N/A')})",
-                "confidence": "high",
-            })
+            api_name = data.get("api", "setHostnameVerifier")
+            verifier = data.get("verifier_class", "unknown")
+            if api_name == "SSLContext.init":
+                self._add_finding({
+                    "title": "Runtime Custom SSL TrustManager Hooked",
+                    "severity": "high",
+                    "description": (
+                        f"SSLContext.init() received custom TrustManager ({verifier}) at runtime, "
+                        f"bypassing the default Android system trust store."
+                    ),
+                    "category": "frida-runtime",
+                    "owasp": "M5",
+                    "cwe": "CWE-295",
+                    "evidence": f"SSLContext.init(TrustManager={verifier})",
+                    "confidence": "high",
+                })
+            elif api_name == "SslErrorHandler.proceed":
+                self._add_finding({
+                    "title": "Runtime WebView SSL Error Bypassed",
+                    "severity": "critical",
+                    "description": "WebViewClient invoked SslErrorHandler.proceed() at runtime, ignoring TLS certificate validation errors.",
+                    "category": "frida-runtime",
+                    "owasp": "M5",
+                    "cwe": "CWE-295",
+                    "evidence": "SslErrorHandler.proceed()",
+                    "confidence": "high",
+                })
+            else:
+                self._add_finding({
+                    "title": "Runtime SSL Hostname Verification Bypass",
+                    "severity": "critical",
+                    "description": (
+                        f"A custom HostnameVerifier ({verifier}) was set via {api_name} at runtime. "
+                        f"This may disable SSL hostname validation, enabling Man-in-the-Middle attacks."
+                    ),
+                    "category": "frida-runtime",
+                    "owasp": "M5",
+                    "cwe": "CWE-295",
+                    "evidence": f"{api_name}({verifier})",
+                    "confidence": "high",
+                })
 
         elif msg_type == "sql_query":
             self.runtime_data["sql_queries"].append(data)
-            query = data.get("query", "")
-            # Flag dynamic / concatenated queries
-            if "+" in query or "||" in query or "?" not in query:
-                self.findings.append({
+            query = str(data.get("query", ""))
+            api_name = data.get("api", "rawQuery")
+            q_upper = query.lstrip().upper()
+            is_ddl = q_upper.startswith(("CREATE ", "PRAGMA ", "DROP ", "ALTER "))
+            if not is_ddl and ("+" in query or "||" in query or ("?" not in query and any(k in q_upper for k in ("WHERE", "VALUES", "SET ")))):
+                self._add_finding({
                     "title": "Runtime SQL Query — Potential Injection",
                     "severity": "high",
-                    "description": f"A raw SQL query was executed at runtime without parameterised "
-                                   f"placeholders, suggesting potential SQL injection.",
+                    "description": f"An unparameterized SQL statement executed via {api_name} at runtime "
+                                   f"without bound '?' placeholders, indicating potential SQL injection.",
                     "category": "frida-runtime",
                     "owasp": "M4",
                     "cwe": "CWE-89",
-                    "evidence": f"rawQuery: {query[:120]}",
+                    "evidence": f"{api_name}: {query[:120]}",
                     "confidence": "medium",
                 })
 
         elif msg_type == "webview_load":
             self.runtime_data["webview_urls"].append(data)
-            url = data.get("url", "")
+            url = str(data.get("url", ""))
+            api_name = data.get("api", "loadUrl")
+            if api_name == "addJavascriptInterface":
+                bridge_cls = data.get("bridge_class", "unknown")
+                self._add_finding({
+                    "title": "Runtime WebView JavaScript Bridge Exposed",
+                    "severity": "high",
+                    "description": f"WebView.addJavascriptInterface() exposed Java object ({bridge_cls}) as '{url}' at runtime.",
+                    "category": "frida-runtime",
+                    "owasp": "M8",
+                    "cwe": "CWE-749",
+                    "evidence": f"addJavascriptInterface({bridge_cls}, '{url}')",
+                    "confidence": "high",
+                })
+                return
             if url.startswith("http://"):
-                self.findings.append({
+                self._add_finding({
                     "title": "Runtime Cleartext WebView Load",
                     "severity": "medium",
                     "description": f"WebView loaded a cleartext HTTP URL at runtime: {url[:100]}",
                     "category": "frida-runtime",
                     "owasp": "M5",
                     "cwe": "CWE-319",
-                    "evidence": f"loadUrl({url[:120]})",
+                    "evidence": f"{api_name}({url[:120]})",
                     "confidence": "high",
                 })
             if url.startswith("javascript:"):
-                self.findings.append({
-                    "title": "Runtime JavaScript Injection via WebView",
+                self._add_finding({
+                    "title": "Runtime JavaScript Execution via WebView",
                     "severity": "high",
-                    "description": f"WebView loaded a javascript: URI at runtime, indicating "
-                                   f"dynamic JS injection.",
+                    "description": f"WebView executed dynamic JavaScript at runtime via {api_name}, creating XSS/injection exposure if untrusted.",
                     "category": "frida-runtime",
                     "owasp": "M8",
                     "cwe": "CWE-79",
-                    "evidence": f"loadUrl({url[:120]})",
+                    "evidence": f"{api_name}({url[:120]})",
                     "confidence": "high",
                 })
 
         elif msg_type == "shared_prefs_write":
             self.runtime_data["prefs_writes"].append(data)
-            key = data.get("key", "").lower()
-            sensitive_keys = ("password", "token", "secret", "key", "auth", "session", "credential")
+            key = str(data.get("key", "")).lower()
+            sensitive_keys = ("password", "token", "secret", "key", "auth", "session", "credential", "pin")
             if any(s in key for s in sensitive_keys):
-                self.findings.append({
+                self._add_finding({
                     "title": "Runtime Sensitive Data in SharedPreferences",
                     "severity": "high",
                     "description": f"Sensitive key '{data.get('key', '')}' written to "
@@ -997,22 +1721,22 @@ class FridaInstrumenter:
 
         elif msg_type == "file_access":
             self.runtime_data["file_accesses"].append(data)
-            path = data.get("path", "")
-            self.findings.append({
-                "title": "Runtime External Storage File Access",
+            path = str(data.get("path", ""))
+            api_name = data.get("api", "File.$init")
+            self._add_finding({
+                "title": "Runtime Insecure File Storage Access" if api_name == "openFileOutput" else "Runtime External Storage File Access",
                 "severity": "medium",
-                "description": f"The application accessed a file on external storage at runtime: "
-                               f"{path}. External storage is world-readable on older Android versions.",
+                "description": f"The application accessed sensitive or world-accessible storage via {api_name}: {path}.",
                 "category": "frida-runtime",
                 "owasp": "M9",
                 "cwe": "CWE-276",
-                "evidence": f"new File({path})",
+                "evidence": f"{api_name}({path})",
                 "confidence": "medium",
             })
 
         elif msg_type == "log_secret":
             self.runtime_data["log_leaks"].append(data)
-            self.findings.append({
+            self._add_finding({
                 "title": "Runtime Sensitive Data in Logcat",
                 "severity": "medium",
                 "description": (

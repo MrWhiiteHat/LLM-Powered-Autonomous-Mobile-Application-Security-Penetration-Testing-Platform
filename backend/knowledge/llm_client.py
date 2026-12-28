@@ -3,12 +3,14 @@ Zero-dependency, offline-first LLM completions client using Python standard libr
 Supports Ollama, LM Studio, llama.cpp, OpenAI, and Gemini APIs.
 """
 import json
+import os
 import urllib.request
 import urllib.error
 import hashlib
 import threading
 from pathlib import Path
 import config
+from security.privacy_guard import PrivacyGuard
 from utils.logger import get_logger
 
 logger = get_logger("LLMClient")
@@ -33,6 +35,7 @@ class LLMClient:
         self.custom_url = getattr(config, "LLM_API_URL", "")
         self._request_lock = threading.Lock()
         self._disabled_reason = ""
+        self.privacy_guard = PrivacyGuard()
         
         # Determine target API Endpoint
         self.api_url = self._get_endpoint()
@@ -99,8 +102,16 @@ class LLMClient:
                 logger.debug(f"LLM disabled for this scan: {self._disabled_reason}")
                 return ""
 
+        # Respect Drawerrr / sandbox offline isolation if remote provider is requested
+        if os.getenv("DRAWERRR_NO_NETWORK", "") == "1" and self.provider in ("openai", "nvidia", "gemini"):
+            logger.debug("DRAWERRR_NO_NETWORK=1: blocking outbound remote LLM call.")
+            return ""
+
+        # Data-Leakage Prevention: sanitize sensitive secrets/PII before LLM prompt/cache serialization
+        safe_user_prompt = self.privacy_guard.sanitize_prompt(user_prompt)
+
         # Check Cache (isolated per app context if provided)
-        key_str = f"{self.provider}:{self.model}:{context_key}:{system_prompt}:{user_prompt}"
+        key_str = f"{self.provider}:{self.model}:{context_key}:{system_prompt}:{safe_user_prompt}"
         cache_key = hashlib.md5(key_str.encode("utf-8")).hexdigest()
         
         with self._request_lock:
@@ -114,7 +125,7 @@ class LLMClient:
                 "model": self.model,
                 "messages": [
                     {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": user_prompt}
+                    {"role": "user", "content": safe_user_prompt}
                 ],
                 "options": {
                     "temperature": temperature,
@@ -136,7 +147,7 @@ class LLMClient:
                 # Native Gemini API structure for generateContent endpoint
                 payload = {
                     "contents": [{
-                        "parts": [{"text": f"System Instructions:\n{system_prompt}\n\nTask:\n{user_prompt}"}]
+                        "parts": [{"text": f"System Instructions:\n{system_prompt}\n\nTask:\n{safe_user_prompt}"}]
                     }],
                     "generationConfig": {
                         "temperature": temperature,
@@ -149,7 +160,7 @@ class LLMClient:
                     "model": self.model,
                     "messages": [
                         {"role": "system", "content": system_prompt},
-                        {"role": "user", "content": user_prompt}
+                        {"role": "user", "content": safe_user_prompt}
                     ],
                     "temperature": temperature,
                     "max_tokens": 1000
@@ -160,7 +171,7 @@ class LLMClient:
                 "model": self.model,
                 "messages": [
                     {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": user_prompt}
+                    {"role": "user", "content": safe_user_prompt}
                 ],
                 "temperature": temperature,
                 "max_tokens": 1000
@@ -232,7 +243,7 @@ class LLMClient:
                                 content = choices[0].get("message", {}).get("content", "")
 
                         if content:
-                            clean_content = content.strip()
+                            clean_content = self.privacy_guard.sanitize_prompt(content.strip())
                             # Save to cache
                             _cache[cache_key] = clean_content
                             try:

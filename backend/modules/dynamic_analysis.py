@@ -20,22 +20,36 @@ except ImportError:
 
 
 class DynamicAnalyzer:
-    def __init__(self, file_path: Path, package_name: str = None, on_frida_event=None):
+    def __init__(self, file_path: Path, package_name: str = None, on_frida_event=None, split_apks: list[Path] = None):
         self.file_path = Path(file_path) if not isinstance(file_path, Path) else file_path
-        self.platform = "android" if self.file_path.suffix.lower() in (".apk", ".xapk") else "ios"
+        self.platform = "android" if self.file_path.suffix.lower() in (".apk", ".xapk", ".apks") else "ios"
         self.package_name = package_name or self.file_path.stem
         self.on_frida_event = on_frida_event
+        self.split_apks = [Path(p) for p in (split_apks or []) if p]
         self.findings = []
         self.runtime_indicators = []
         self._cached_strings = None  # Cache to avoid redundant ZIP extraction
 
+    def _emit_live(self, msg_type: str, message: str, severity: str = "info", extra: dict = None):
+        if not callable(self.on_frida_event):
+            return
+        data = {"message": message, "severity": severity}
+        if extra:
+            data.update(extra)
+        try:
+            self.on_frida_event({"type": msg_type, "data": data})
+        except Exception:
+            pass
+
     def analyze(self) -> dict:
         logger.info(f"Starting dynamic analysis: {self.file_path.name}")
+        self._emit_live("dynamic_log", f"Starting Phase 7 Dynamic & Frida Analysis for {self.package_name} ({self.platform.upper()})", "info")
 
         # Phase 1: Try real Frida instrumentation
         frida_results = self._try_frida_instrumentation()
 
         # Phase 2: Static heuristic checks (always run as supplementary)
+        before_cnt = len(self.findings)
         self._check_runtime_secrets()
         self._check_ipc_security()
         self._check_deep_links()
@@ -43,6 +57,22 @@ class DynamicAnalyzer:
         self._check_biometric_auth()
         self._check_runtime_protections()
         self._generate_frida_scripts()
+
+        # Emit readable analysis check logs & findings to Live Frida Lab
+        checks_done = [
+            "EncryptedSharedPreferences / SecureStorage scan",
+            "IPC broadcast permission audit (sendBroadcast)",
+            "Deep link URI scheme hijacking check",
+            "Window FLAG_SECURE screenshot guard check",
+            "BiometricPrompt / CryptoObject binding check",
+            "Anti-Tamper (Frida / Xposed / Magisk) probe",
+            "Frida JS script template synthesis (ssl_bypass, root_bypass, crypto_monitor)",
+        ]
+        self._emit_live(
+            "dynamic_check",
+            f"Completed 7 dynamic runtime surface probes ({len(self.findings) - before_cnt} static-dynamic findings, {len(self.runtime_indicators)} indicators)",
+            "info",
+        )
 
         # Preserve instrumentation outcomes even when no runtime finding was
         # captured, so an install/compatibility failure appears in the report.
@@ -55,7 +85,52 @@ class DynamicAnalyzer:
             logger.info(f"Frida instrumentation captured {frida_count} runtime findings")
             self.findings.extend(frida_results["findings"])
 
-        return {"runtime_indicators": self.runtime_indicators, "findings": self.findings}
+        for f in self.findings:
+            sev = str(f.get("severity", "info")).lower()
+            cwe = f.get("cwe", "")
+            ev = str(f.get("evidence", ""))[:100]
+            self._emit_live(
+                "dynamic_finding",
+                f"[{sev.upper()}] {cwe + ' · ' if cwe else ''}{f.get('title', 'Dynamic Finding')} — {ev}",
+                severity=sev,
+                extra={"finding": f},
+            )
+
+        frida_executed = bool(frida_results.get("executed"))
+        runtime_data = frida_results.get("runtime_data") or {}
+        runtime_counts = {k: len(v) for k, v in runtime_data.items() if isinstance(v, list)}
+        scripts_obj = {}
+        for ind in self.runtime_indicators:
+            if isinstance(ind, dict) and ind.get("type") == "frida_scripts" and isinstance(ind.get("scripts"), dict):
+                scripts_obj = ind["scripts"]
+                break
+
+        summary = {
+            "package_name": self.package_name,
+            "platform": self.platform,
+            "frida_executed": frida_executed,
+            "frida_status": "instrumented" if frida_executed else "static_fallback",
+            "hooks_log": list(frida_results.get("hooks_log") or []),
+            "checks": checks_done,
+            "runtime_counts": runtime_counts,
+            "findings_count": len(self.findings),
+            "indicators_count": len(self.runtime_indicators),
+            "findings": list(self.findings),
+            "scripts": scripts_obj,
+        }
+
+        self._emit_live(
+            "dynamic_output",
+            f"DYNAMIC ANALYSIS COMPLETE · Mode={summary['frida_status'].upper()} · Findings={len(self.findings)} · Probes={len(checks_done)}",
+            severity="high" if any(str(f.get("severity", "")).lower() in ("critical", "high") for f in self.findings) else "info",
+            extra={"summary": summary},
+        )
+
+        return {
+            "runtime_indicators": self.runtime_indicators,
+            "findings": self.findings,
+            "summary": summary,
+        }
 
     def _try_frida_instrumentation(self) -> dict:
         """Attempt real Frida-based dynamic analysis.
@@ -71,9 +146,15 @@ class DynamicAnalyzer:
             return {}
 
         try:
-            instrumenter = FridaInstrumenter(self.file_path, self.package_name, on_event=self.on_frida_event)
+            instrumenter = FridaInstrumenter(
+                self.file_path,
+                self.package_name,
+                on_event=self.on_frida_event,
+                split_apks=self.split_apks,
+            )
             if not instrumenter.is_available():
                 logger.info("No ADB device/emulator detected -- skipping Frida instrumentation")
+                self._emit_live("adb_check", "No live ADB emulator/device detected — running static-dynamic probes & Frida script synthesis.", "warn")
                 return {}
 
             logger.info("ADB device detected -- launching Frida instrumentation...")
@@ -128,6 +209,7 @@ class DynamicAnalyzer:
                         "title": "Unprotected Broadcast", "severity": "medium",
                         "description": "Broadcast sent without permission restriction.",
                         "category": "dynamic", "owasp": "M1", "cwe": "CWE-927",
+                        "remediation": "1. Specify a signature-level receiverPermission in sendBroadcast(intent, permission).\n2. Use LocalBroadcastManager, LiveData/StateFlow, or explicit intent.setPackage(getPackageName()) for internal broadcasts.\n3. Register dynamic receivers with Context.RECEIVER_NOT_EXPORTED on Android 13+.",
                         "evidence": f"Found in {item['file']}"})
                     found_any = True
 
@@ -141,6 +223,7 @@ class DynamicAnalyzer:
                         "title": "Custom URL Scheme", "severity": "medium",
                         "description": "Custom URL schemes can be hijacked.",
                         "category": "dynamic", "owasp": "M1", "cwe": "CWE-939",
+                        "remediation": "1. Prefer verified Android App Links (https:// with autoVerify=true).\n2. Strictly validate and allowlist incoming deep-link hosts, paths, and query parameters before routing.",
                         "evidence": f"Deep link in {item['file']}"})
                     found_any = True
 
@@ -151,6 +234,7 @@ class DynamicAnalyzer:
                 "title": "No Screen Capture Protection", "severity": "info",
                 "description": "FLAG_SECURE not used. Screenshots possible.",
                 "category": "dynamic", "owasp": "M2", "cwe": "CWE-200",
+                "remediation": "1. Call getWindow().setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE) on sensitive Activities.\n2. Apply FLAG_SECURE before setContentView() to block screenshots and recents-menu thumbnails.",
                 "evidence": "FLAG_SECURE not found",
                 "confidence": "low"})
 
@@ -187,6 +271,7 @@ class DynamicAnalyzer:
                 "category": "dynamic",
                 "owasp": "M8",
                 "cwe": "CWE-693",
+                "remediation": "1. Integrate Google Play Integrity API / Key Attestation alongside anti-Frida (/proc/self/maps, D-Bus port checks) and anti-debug checks.\n2. Enforce server-side attestation validation so client-side bypasses cannot forge trust.",
                 "evidence": "No tamper detection patterns found in application code",
                 "confidence": "low",
             })

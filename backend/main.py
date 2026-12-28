@@ -467,14 +467,26 @@ async def get_stats():
 
 
 @app.post("/api/scan")
-async def start_scan(file: UploadFile = File(...), background_tasks: BackgroundTasks = None):
-    """Upload and scan a mobile application."""
+async def start_scan(
+    file: UploadFile = File(...),
+    splits: list[UploadFile] = File(default=[]),
+    background_tasks: BackgroundTasks = None,
+):
+    """Upload and scan a mobile application (.apk, .ipa, .xapk, .apks, or multi-split APKs)."""
     content = await file.read()
     valid, msg = FileHandler.validate_file(file.filename, len(content))
     if not valid:
         raise HTTPException(400, msg)
 
     file_path = FileHandler.save_upload(file.filename, content)
+    split_payloads = []
+    for sp in splits or []:
+        if sp and sp.filename and sp.filename != file.filename:
+            sp_bytes = await sp.read()
+            if sp_bytes:
+                split_payloads.append((sp.filename, sp_bytes))
+    saved_splits = FileHandler.save_split_uploads(file_path.stem, split_payloads)
+
     hashes = FileHandler.compute_hashes(file_path)
     platform = FileHandler.get_file_type(file_path)
 
@@ -488,15 +500,15 @@ async def start_scan(file: UploadFile = File(...), background_tasks: BackgroundT
         "current_step": "Initializing...",
         "started_at": datetime.now().isoformat(),
         "hashes": hashes,
-        "file_size_bytes": len(content),
+        "file_size_bytes": len(content) + sum(len(b) for _, b in split_payloads),
         "log": [],
         "results": None,
     }
 
     if background_tasks:
-        background_tasks.add_task(run_full_analysis, scan_id, file_path, file.filename, platform)
+        background_tasks.add_task(run_full_analysis, scan_id, file_path, file.filename, platform, saved_splits)
     else:
-        await asyncio.to_thread(run_full_analysis, scan_id, file_path, file.filename, platform)
+        await asyncio.to_thread(run_full_analysis, scan_id, file_path, file.filename, platform, saved_splits)
 
     return {
         "scan_id": scan_id,
@@ -504,7 +516,8 @@ async def start_scan(file: UploadFile = File(...), background_tasks: BackgroundT
         "message": "Scan started",
         "filename": file.filename,
         "platform": platform,
-        "file_size": len(content),
+        "file_size": scans[scan_id]["file_size_bytes"],
+        "split_count": len(saved_splits),
     }
 
 
@@ -519,7 +532,7 @@ def add_scan_log(scan_id: str, message: str):
             scans[scan_id]["log"] = scans[scan_id]["log"][-1000:]
 
 
-def run_full_analysis(scan_id: str, file_path: Path, filename: str, platform: str):
+def run_full_analysis(scan_id: str, file_path: Path, filename: str, platform: str, extra_splits: list[Path] = None):
     """Execute the 10-step security analysis pipeline."""
     start_time = time.time()
     try:
@@ -532,6 +545,12 @@ def run_full_analysis(scan_id: str, file_path: Path, filename: str, platform: st
         all_findings = []
         app_name = file_path.stem
         decompiled_dir = None
+
+        # Resolve .xapk / .apks / multi-split bundles into base APK + companion splits
+        analysis_path = file_path
+        bundle_apks = [file_path]
+        if platform == "android":
+            analysis_path, bundle_apks = FileHandler.resolve_android_bundle(file_path, extra_splits=extra_splits)
 
         # STEP 1: Application Reconnaissance
         scans[scan_id]["current_step"] = "Reconnaissance"
@@ -546,8 +565,10 @@ def run_full_analysis(scan_id: str, file_path: Path, filename: str, platform: st
         # Binary container structural inspection
         try:
             import zipfile
-            if zipfile.is_zipfile(file_path):
-                with zipfile.ZipFile(file_path, "r") as zf:
+            if len(bundle_apks) > 1:
+                add_scan_log(scan_id, f"[BUNDLE] Unpacked Android split bundle: base={analysis_path.name} + {len(bundle_apks) - 1} split APKs (multi-APK install enabled)")
+            if zipfile.is_zipfile(analysis_path):
+                with zipfile.ZipFile(analysis_path, "r") as zf:
                     entries = zf.namelist()
                     dex_files = [e for e in entries if e.endswith(".dex")]
                     so_files = [e for e in entries if e.endswith(".so")]
@@ -572,7 +593,7 @@ def run_full_analysis(scan_id: str, file_path: Path, filename: str, platform: st
                 scans[scan_id]["current_step"] = "Decompilation"
                 add_scan_log(scan_id, "PHASE 1.5: Smali & Java Bytecode Decompilation")
                 add_scan_log(scan_id, "[DECOMPILE] Invoking multi-engine disassembler (JADX -> Androguard -> Smali)...")
-                decompiled_dir, decompile_engine = decompile_apk(file_path, platform)
+                decompiled_dir, decompile_engine = decompile_apk(analysis_path, platform)
                 if decompiled_dir:
                     java_files = list(decompiled_dir.rglob("*.java"))
                     smali_files = list(decompiled_dir.rglob("*.smali"))
@@ -590,7 +611,7 @@ def run_full_analysis(scan_id: str, file_path: Path, filename: str, platform: st
         add_scan_log(scan_id, "PHASE 2: Static Code Analysis & Manifest Auditing")
         add_scan_log(scan_id, "[STATIC] Parsing AndroidManifest.xml and binary resource tables...")
         try:
-            static = StaticAnalyzer(file_path, decompiled_dir=decompiled_dir)
+            static = StaticAnalyzer(analysis_path, decompiled_dir=decompiled_dir)
             static_results = static.analyze()
         except Exception as e:
             add_scan_log(scan_id, f"[STATIC] Error during static analysis: {e}")
@@ -600,7 +621,7 @@ def run_full_analysis(scan_id: str, file_path: Path, filename: str, platform: st
         all_findings.extend(static_results.get("findings", []))
         
         manifest = static_results.get("manifest", {})
-        pkg = manifest.get("package", file_path.stem)
+        pkg = manifest.get("package", analysis_path.stem)
         scans[scan_id]["package_name"] = pkg
         live_emulator.prepare_for_scan(package_name=pkg, scan_id=scan_id, force_home=False)
         min_sdk = manifest.get("min_sdk", "N/A")
@@ -668,7 +689,7 @@ def run_full_analysis(scan_id: str, file_path: Path, filename: str, platform: st
         add_scan_log(scan_id, "PHASE 3: Reverse Engineering & Disassembly Auditing")
         add_scan_log(scan_id, "[REV] Scanning Smali opcodes, reflection patterns, and cloud service endpoints...")
         try:
-            rev = ReverseEngineer(file_path)
+            rev = ReverseEngineer(analysis_path)
             rev_results = rev.analyze()
         except Exception as e:
             add_scan_log(scan_id, f"[REV] Error during reverse engineering: {e}")
@@ -690,7 +711,7 @@ def run_full_analysis(scan_id: str, file_path: Path, filename: str, platform: st
         add_scan_log(scan_id, "PHASE 4: Storage Security & Local Persistence Auditing")
         add_scan_log(scan_id, "[STORAGE] Auditing SharedPreferences, SQLite databases, Realm, and external I/O paths...")
         try:
-            storage = StorageAnalyzer(file_path)
+            storage = StorageAnalyzer(analysis_path)
             storage_results = storage.analyze()
         except Exception as e:
             add_scan_log(scan_id, f"[STORAGE] Error during storage analysis: {e}")
@@ -708,7 +729,7 @@ def run_full_analysis(scan_id: str, file_path: Path, filename: str, platform: st
         add_scan_log(scan_id, "PHASE 5: Network Transport & Cryptographic Protocol Auditing")
         add_scan_log(scan_id, "[NET] Auditing network_security_config.xml, cleartext transport, and TLS pinning...")
         try:
-            network = NetworkAnalyzer(file_path)
+            network = NetworkAnalyzer(analysis_path)
             network_results = network.analyze()
         except Exception as e:
             add_scan_log(scan_id, f"[NET] Error during network analysis: {e}")
@@ -727,7 +748,7 @@ def run_full_analysis(scan_id: str, file_path: Path, filename: str, platform: st
         api_endpoints = static_results.get("api_endpoints", []) + rev_results.get("backend_urls", [])
         add_scan_log(scan_id, f"[API] Probing {len(api_endpoints)} harvested endpoints against OWASP API Top 10 (BOLA/Auth)...")
         try:
-            api = APISecurityTester(file_path, api_endpoints)
+            api = APISecurityTester(analysis_path, api_endpoints)
             api_results = api.analyze()
         except Exception as e:
             add_scan_log(scan_id, f"[API] Error during API analysis: {e}")
@@ -743,14 +764,19 @@ def run_full_analysis(scan_id: str, file_path: Path, filename: str, platform: st
         # STEP 7: Dynamic Analysis (Frida + static heuristics)
         scans[scan_id]["current_step"] = "Dynamic Analysis"
         add_scan_log(scan_id, "PHASE 7: Dynamic Runtime Instrumentation & Frida Hooking")
-        pkg_name = static_results.get("manifest", {}).get("package", file_path.stem)
+        pkg_name = static_results.get("manifest", {}).get("package", analysis_path.stem)
         add_scan_log(scan_id, f"[DYNAMIC] Connecting to ADB daemon and Frida-server runtime (Target: {pkg_name})...")
         def _on_live_frida(payload: dict):
             evt = live_emulator.push_event(payload, source="pipeline", package_name=pkg_name, scan_id=scan_id)
             add_scan_log(scan_id, f"  ↳ [FRIDA] [{evt['type'].upper()}] {evt['summary']}")
 
         try:
-            dynamic = DynamicAnalyzer(file_path, package_name=pkg_name, on_frida_event=_on_live_frida)
+            dynamic = DynamicAnalyzer(
+                analysis_path,
+                package_name=pkg_name,
+                on_frida_event=_on_live_frida,
+                split_apks=bundle_apks,
+            )
             dynamic_results = dynamic.analyze()
         except Exception as e:
             add_scan_log(scan_id, f"[DYNAMIC] Error during dynamic analysis: {e}")
@@ -758,6 +784,8 @@ def run_full_analysis(scan_id: str, file_path: Path, filename: str, platform: st
             
         all_findings.extend(dynamic_results.get("findings", []))
         dyn_findings = dynamic_results.get("findings", [])
+        if isinstance(dynamic_results.get("summary"), dict):
+            live_emulator.set_scan_summary(scan_id, dynamic_results["summary"])
         add_scan_log(scan_id, f"[DYNAMIC] Dynamic runtime session executed: {len(dyn_findings)} runtime findings")
         for indicator in dynamic_results.get("runtime_indicators", [])[:4]:
             if isinstance(indicator, dict):
@@ -921,6 +949,7 @@ def run_full_analysis(scan_id: str, file_path: Path, filename: str, platform: st
             "api_analysis": api_results.get("api_analysis", []),
             "dynamic_analysis": dynamic_results.get("runtime_indicators", []),
             "dynamic_runtime_events": live_emulator.get_scan_events(scan_id),
+            "dynamic_summary": dynamic_results.get("summary", {}),
             "ast_analysis": ast_results.get("ast_stats", {}),
             "decompiled": decompiled_dir is not None,
             "risk_assessment": risk_results,
@@ -1188,6 +1217,31 @@ async def clear_llm_cache():
     return {"status": "ok", "cleared_entries": count, "message": f"Successfully cleared {count} entries from LLM cache"}
 
 
+@app.get("/api/privacy/status")
+async def privacy_guard_status():
+    """Return active AI Data-Leakage Prevention (DLP) guardrail telemetry."""
+    return {"status": "active", "guard": rag.llm_client.privacy_guard.stats()}
+
+
+@app.post("/api/privacy/redact")
+async def privacy_guard_redact(payload: dict):
+    """Inspect and redact secrets/PII from text using MSA's PrivacyGuard."""
+    raw = str((payload or {}).get("text", ""))
+    sanitized = rag.llm_client.privacy_guard.sanitize_prompt(raw)
+    return {
+        "redacted_text": sanitized,
+        "redacted": sanitized != raw,
+        "stats": rag.llm_client.privacy_guard.stats(),
+    }
+
+
+@app.post("/api/privacy/check-action")
+async def privacy_guard_check_action(action: dict):
+    """Evaluate an AI agent tool call against MSA's data-leakage boundary policy."""
+    verdict = rag.llm_client.privacy_guard.inspect_action(action or {})
+    return {**verdict, "stats": rag.llm_client.privacy_guard.stats()}
+
+
 # ─── Live Android Emulator Screen & Interactive Frida Endpoints ───────────────
 
 @app.get("/api/emulator/status")
@@ -1274,6 +1328,7 @@ async def emulator_sync_target(payload: dict = Body(...)):
     launch_if_installed = bool(payload.get("launch_if_installed", True))
     dynamic_events = payload.get("dynamic_runtime_events")
     historical_indicators = payload.get("historical_indicators")
+    dynamic_summary = payload.get("dynamic_summary")
 
     if scan_id:
         scan = resolve_scan(scan_id)
@@ -1290,6 +1345,34 @@ async def emulator_sync_target(payload: dict = Body(...)):
                 dynamic_events = res.get("dynamic_runtime_events")
             if historical_indicators is None:
                 historical_indicators = res.get("dynamic_analysis")
+            if dynamic_summary is None:
+                dynamic_summary = res.get("dynamic_summary")
+                if not dynamic_summary and res:
+                    # Reconstruct summary cleanly for older saved scans in history
+                    hist_dyn_findings = [
+                        f for f in ((res.get("risk_assessment") or {}).get("findings") or [])
+                        if str(f.get("category", "")).lower() in ("dynamic", "frida-runtime")
+                    ]
+                    scripts_obj = {}
+                    for ind in (historical_indicators or []):
+                        if isinstance(ind, dict) and ind.get("type") == "frida_scripts":
+                            scripts_obj = ind.get("scripts") or {}
+                    dynamic_summary = {
+                        "package_name": pkg,
+                        "frida_executed": any("attached" in str(x).lower() for x in (historical_indicators or [])),
+                        "frida_status": "historical_record",
+                        "hooks_log": [str(x) for x in (historical_indicators or []) if isinstance(x, str)],
+                        "checks": [
+                            "EncryptedSharedPreferences / SecureStorage scan",
+                            "IPC broadcast & deep-link surface audit",
+                            "FLAG_SECURE, BiometricPrompt & Anti-Tamper checks",
+                        ],
+                        "runtime_counts": {},
+                        "findings_count": len(hist_dyn_findings),
+                        "indicators_count": len(historical_indicators or []),
+                        "findings": hist_dyn_findings,
+                        "scripts": scripts_obj,
+                    }
 
     return await asyncio.to_thread(
         live_emulator.sync_target,
@@ -1298,6 +1381,7 @@ async def emulator_sync_target(payload: dict = Body(...)):
         dynamic_events,
         historical_indicators,
         launch_if_installed,
+        dynamic_summary,
     )
 
 

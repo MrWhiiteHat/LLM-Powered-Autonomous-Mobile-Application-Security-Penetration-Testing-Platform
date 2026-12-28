@@ -36,7 +36,7 @@ DEBUG = os.getenv("MSA_DEBUG", "true").lower() == "true"
 
 # Analysis config
 MAX_UPLOAD_SIZE_MB = 500
-ALLOWED_EXTENSIONS = {".apk", ".ipa", ".xapk"}
+ALLOWED_EXTENSIONS = {".apk", ".ipa", ".xapk", ".apks"}
 
 # ChromaDB config
 CHROMA_PERSIST_DIR = str(BASE_DIR / "chroma_db")

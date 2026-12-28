@@ -147,8 +147,8 @@ DEFAULT_CWE_REMEDIATIONS = {
         "remediation": "1. Never implement custom cryptography or proprietary XOR-based obfuscation loops for sensitive data.\n2. Utilize standard, industry-proven cryptographic libraries and algorithms (e.g., AES-256-GCM via Android Keystore / iOS Keychain).\n3. Avoid 'roll-your-own' security controls."
     },
     "CWE-927": {
-        "name": "Use of Implicit Intent for Sensitive Communication / Deep Link Redirect",
-        "remediation": "1. Avoid parsing raw query parameters from custom deep-link schemes directly into Intent launches.\n2. Validate and sanitize all incoming deep-link parameters using a strict allowlist.\n3. Use explicit intents instead of implicit intents for internal app communication."
+        "name": "Use of Implicit Intent / Unprotected Broadcast for Sensitive Communication",
+        "remediation": "1. Require an explicit signature-level receiverPermission in sendBroadcast(intent, permission), or use LocalBroadcastManager / Context.RECEIVER_NOT_EXPORTED for intra-app messaging.\n2. Use explicit Intents (intent.setPackage(getPackageName())) instead of implicit Intents for internal app communication.\n3. Validate and sanitize all incoming Intent extras and deep-link parameters using a strict allowlist."
     },
     "CWE-506": {
         "name": "Embedded Malicious Code / Behavioral Profiling",

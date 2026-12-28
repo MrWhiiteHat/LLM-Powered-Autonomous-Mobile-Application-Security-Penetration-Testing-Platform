@@ -56,6 +56,10 @@ class LiveEmulatorManager:
         self._events: List[dict] = []
         self._event_seq: int = 0
         self._hook_counts: Dict[str, int] = {h[0]: 0 for h in _ALL_HOOKS}
+        self._hook_states: Dict[str, str] = {h[0]: "pending" for h in _ALL_HOOKS}
+        self._live_process: dict = {"package": "", "pid": None, "serial": "", "state": "idle"}
+        self._scan_dynamic_summaries: Dict[str, dict] = {}
+        self._latest_dynamic_summary: Optional[dict] = None
 
     # ------------------------------------------------------------------
     # Binary path resolution
@@ -130,7 +134,12 @@ class LiveEmulatorManager:
             res = subprocess.run(
                 [emu, "-list-avds"], capture_output=True, text=True, timeout=6, encoding="utf-8", errors="replace"
             )
-            return [l.strip() for l in res.stdout.splitlines() if l.strip()]
+            avds = [l.strip() for l in res.stdout.splitlines() if l.strip()]
+            # Put highest API-level AVD first (e.g., Universal_API_34 before Test_Phone)
+            def _avd_rank(name: str):
+                m = re.search(r"api[_\- ]?(\d+)", name, re.I)
+                return (1 if m else 0, int(m.group(1)) if m else 0, name)
+            return sorted(avds, key=_avd_rank, reverse=True)
         except Exception:
             return []
 
@@ -344,6 +353,8 @@ class LiveEmulatorManager:
 
         if should_clear:
             self.clear_events()
+            with self._lock:
+                self._latest_dynamic_summary = None
 
         fg_info = self.reset_emulator_foreground(exclude_pkg=package_name, press_home=force_home)
         if package_name or scan_id:
@@ -363,6 +374,7 @@ class LiveEmulatorManager:
         dynamic_events: Optional[List[dict]] = None,
         historical_indicators: Optional[List[str]] = None,
         launch_if_installed: bool = True,
+        dynamic_summary: Optional[dict] = None,
     ) -> dict:
         """Sync emulator foreground, Frida session state, and telemetry feed to a chosen scan."""
         with self._lock:
@@ -392,6 +404,13 @@ class LiveEmulatorManager:
 
         if switched and not (self._session_running and self._session_pkg == package_name):
             self.clear_events()
+            with self._lock:
+                self._live_process = {
+                    "package": package_name,
+                    "pid": None,
+                    "serial": serial or "",
+                    "state": "idle",
+                }
             if dynamic_events:
                 for ev in dynamic_events:
                     if isinstance(ev, dict) and "type" in ev:
@@ -428,6 +447,15 @@ class LiveEmulatorManager:
                     package_name=package_name,
                     scan_id=scan_id,
                 )
+
+        # Always apply target dynamic_summary AFTER clear_events() so it isn't wiped on switch
+        with self._lock:
+            if dynamic_summary:
+                self._latest_dynamic_summary = dict(dynamic_summary)
+                if scan_id:
+                    self._scan_dynamic_summaries[scan_id] = dict(dynamic_summary)
+            elif scan_id and scan_id in self._scan_dynamic_summaries:
+                self._latest_dynamic_summary = dict(self._scan_dynamic_summaries[scan_id])
 
         return {
             "ok": True,
@@ -566,42 +594,98 @@ class LiveEmulatorManager:
         summary = json_summary = ""
 
         if msg_type == "cipher_init":
-            algo = data.get("algorithm", "unknown")
-            weak = any(w in str(algo).upper() for w in ("DES", "RC4", "ECB", "MD5"))
+            algo = str(data.get("algorithm", "unknown"))
+            api_name = data.get("api") or "Cipher.init"
+            key_ascii = str(data.get("key_ascii", ""))
+            algo_upper = algo.upper().strip()
+            weak = any(w in algo_upper for w in ("DES", "RC4", "RC2", "ECB", "MD5", "SHA-1", "SHA1")) or algo_upper == "AES" or (api_name == "SecretKeySpec" and len(key_ascii) >= 6)
             severity = "high" if weak else "low"
-            summary = f"Cipher.init({algo}) op={data.get('opmode', '?')} key={str(data.get('key_hex', ''))[:24]}"
+            if api_name == "MessageDigest.getInstance":
+                summary = f"MessageDigest.getInstance('{algo}')"
+            elif api_name == "SecretKeySpec":
+                summary = f"SecretKeySpec({algo}, ascii='{key_ascii[:18]}', hex={str(data.get('key_hex', ''))[:20]})"
+            else:
+                summary = f"Cipher.init({algo}) op={data.get('opmode', '?')} key={str(data.get('key_hex', ''))[:24]}"
         elif msg_type == "ssl_bypass":
             severity = "critical"
-            summary = f"HostnameVerifier override: {data.get('verifier_class', 'custom')}"
+            api_name = data.get("api") or "setHostnameVerifier"
+            summary = f"{api_name}: {data.get('verifier_class', 'custom')}"
         elif msg_type == "sql_query":
             q = str(data.get("query", ""))
-            severity = "high" if ("+" in q or "||" in q or "?" not in q) else "info"
-            summary = f"SQLite.rawQuery: {q[:120]}"
+            api_name = data.get("api") or "rawQuery"
+            q_upper = q.lstrip().upper()
+            is_ddl = q_upper.startswith(("CREATE ", "PRAGMA ", "DROP ", "ALTER "))
+            severity = "info" if is_ddl else ("high" if ("+" in q or "||" in q or "?" not in q) else "info")
+            summary = f"SQLite.{api_name}: {q[:120]}"
         elif msg_type == "webview_load":
             u = str(data.get("url", ""))
-            severity = "high" if u.startswith("javascript:") else ("medium" if u.startswith("http://") else "info")
-            summary = f"WebView.loadUrl({u[:120]})"
+            api_name = data.get("api") or "loadUrl"
+            if api_name == "addJavascriptInterface":
+                severity = "high"
+                summary = f"WebView.addJavascriptInterface({data.get('bridge_class', 'obj')}, '{u}')"
+            else:
+                severity = "high" if u.startswith("javascript:") else ("medium" if u.startswith("http://") else "info")
+                summary = f"WebView.{api_name}({u[:120]})"
         elif msg_type == "shared_prefs_write":
             k = str(data.get("key", ""))
             sensitive = any(s in k.lower() for s in ("password", "token", "secret", "key", "auth", "session"))
             severity = "high" if sensitive else "info"
             summary = f"Prefs.putString('{k}', '{str(data.get('value', ''))[:40]}')"
         elif msg_type == "file_access":
+            api_name = data.get("api") or "File.$init"
             severity = "medium"
-            summary = f"External storage File('{data.get('path', '')}')"
+            summary = f"{api_name}('{data.get('path', '')}')"
         elif msg_type == "log_secret":
             severity = "medium"
             summary = f"Log.{data.get('level', 'd')}({data.get('tag', '')}): {str(data.get('message', ''))[:90]}"
+        elif msg_type == "hook_ready":
+            hook_id = str(data.get("hook", ""))
+            step = data.get("step", "?")
+            total = data.get("total", len(_ALL_HOOKS))
+            severity = "info"
+            summary = str(data.get("message") or f"[{step}/{total}] Injected hook: {hook_id}")
         elif msg_type == "hook_error":
             severity = "warn"
             summary = f"Hook '{data.get('hook', '?')}': {data.get('error', '')}"
+        elif msg_type in ("adb_check", "sdk_check", "apk_install", "app_launch", "frida_attach", "frida_stimulate", "frida_summary", "dynamic_log", "dynamic_check", "dynamic_finding", "dynamic_output"):
+            severity = str(data.get("severity") or ("warn" if "error" in str(data).lower() or "fail" in str(data).lower() else "info"))
+            summary = str(data.get("message") or data.get("summary") or payload)[:220]
         else:
-            summary = str(data.get("message", payload))[:140]
+            severity = str(data.get("severity") or "info")
+            summary = str(data.get("message", payload))[:180]
 
         with self._lock:
             self._event_seq += 1
             if msg_type in self._hook_counts:
                 self._hook_counts[msg_type] += 1
+                self._hook_states[msg_type] = "active"
+            if msg_type == "hook_ready":
+                hk = str(data.get("hook", ""))
+                if hk in self._hook_states:
+                    self._hook_states[hk] = "injected"
+            elif msg_type == "hook_error":
+                hk = str(data.get("hook", ""))
+                if hk in self._hook_states:
+                    self._hook_states[hk] = "error"
+            if msg_type in ("frida_attach", "app_launch"):
+                pkg_val = data.get("package") or package_name or self._session_pkg or self._active_target_pkg
+                pid_val = data.get("pid")
+                if pid_val is None:
+                    m_pid = re.search(r"PID\s*(\d+)", summary, re.I)
+                    if m_pid:
+                        pid_val = int(m_pid.group(1))
+                self._live_process = {
+                    "package": pkg_val,
+                    "pid": pid_val if pid_val is not None else self._live_process.get("pid"),
+                    "serial": self._live_process.get("serial", ""),
+                    "state": "attached" if msg_type == "frida_attach" else "running",
+                }
+            elif msg_type == "frida_summary":
+                self._live_process["state"] = "completed"
+            if msg_type == "dynamic_output" and isinstance(data.get("summary"), dict):
+                self._latest_dynamic_summary = dict(data["summary"])
+                if scan_id or self._active_scan_id:
+                    self._scan_dynamic_summaries[scan_id or self._active_scan_id] = dict(data["summary"])
             evt = {
                 "id": self._event_seq,
                 "ts": datetime.now().strftime("%H:%M:%S"),
@@ -617,6 +701,14 @@ class LiveEmulatorManager:
             if len(self._events) > 250:
                 self._events = self._events[-250:]
             return evt
+
+    def set_scan_summary(self, scan_id: str, summary: dict):
+        if not summary:
+            return
+        with self._lock:
+            self._latest_dynamic_summary = dict(summary)
+            if scan_id:
+                self._scan_dynamic_summaries[scan_id] = dict(summary)
 
     def get_scan_events(self, scan_id: str) -> List[dict]:
         with self._lock:
@@ -635,6 +727,9 @@ class LiveEmulatorManager:
                 "error": self._session_error,
                 "latest_id": self._event_seq,
                 "hook_counts": dict(self._hook_counts),
+                "hook_states": dict(self._hook_states),
+                "live_process": dict(self._live_process),
+                "dynamic_summary": self._latest_dynamic_summary,
                 "events": events,
             }
 
@@ -643,6 +738,10 @@ class LiveEmulatorManager:
             self._events.clear()
             for k in self._hook_counts:
                 self._hook_counts[k] = 0
+                self._hook_states[k] = "pending"
+            self._latest_dynamic_summary = None
+            if not self._session_running:
+                self._live_process = {"package": "", "pid": None, "serial": "", "state": "idle"}
 
     def start_session(
         self,
@@ -676,29 +775,34 @@ class LiveEmulatorManager:
             self._session_error = ""
             for k in self._hook_counts:
                 self._hook_counts[k] = 0
+                self._hook_states[k] = "pending"
+            self._live_process = {"package": package_name, "pid": None, "serial": serial, "state": "attaching"}
 
         def _worker():
             adb = self.get_adb_path()
             try:
+                self.push_event({"type": "adb_check", "data": {"message": f"Preparing live Frida session for {package_name} (mode={mode})...", "severity": "info"}}, package_name=package_name)
                 if adb:
-                    ensure_frida_server(adb, serial=serial)
+                    srv_ok = ensure_frida_server(adb, serial=serial)
+                    self.push_event({"type": "adb_check", "data": {"message": f"frida-server status on {serial}: {'running' if srv_ok else 'unreachable (check root/binary)'}", "severity": "info" if srv_ok else "warn"}}, package_name=package_name)
                 device = frida.get_usb_device(timeout=5)
                 session = None
+                target_pid = None
 
                 if mode == "spawn":
-                    pid = device.spawn([package_name])
-                    session = device.attach(pid)
-                    device.resume(pid)
-                    self.push_event({"type": "session", "data": {"message": f"Spawned {package_name} (PID {pid})"}}, package_name=package_name)
+                    target_pid = device.spawn([package_name])
+                    session = device.attach(target_pid)
+                    device.resume(target_pid)
+                    self.push_event({"type": "app_launch", "data": {"message": f"Spawned {package_name} (PID {target_pid})", "pid": target_pid, "package": package_name, "severity": "info"}}, package_name=package_name)
                 else:
                     # Try running process first; launch via monkey if not started yet
-                    target_pid = None
                     if adb:
                         pid_res = subprocess.run([adb, "-s", serial, "shell", "pidof", package_name], capture_output=True, text=True, timeout=4)
                         pids = pid_res.stdout.strip().split()
                         if pids and pids[0].isdigit():
                             target_pid = int(pids[0])
                     if not target_pid:
+                        self.push_event({"type": "app_launch", "data": {"message": f"Launching {package_name} on emulator...", "package": package_name, "severity": "info"}}, package_name=package_name)
                         self.launch_package(package_name, serial=serial)
                         time.sleep(2.2)
                         if adb:
@@ -707,7 +811,7 @@ class LiveEmulatorManager:
                             if pids and pids[0].isdigit():
                                 target_pid = int(pids[0])
                     session = device.attach(target_pid if target_pid else package_name)
-                    self.push_event({"type": "session", "data": {"message": f"Attached live to {package_name}"}}, package_name=package_name)
+                    self.push_event({"type": "frida_attach", "data": {"message": f"Attached live to {package_name}" + (f" (PID {target_pid})" if target_pid else ""), "pid": target_pid, "package": package_name, "severity": "info"}}, package_name=package_name)
 
                 combined_js = build_combined_frida_script(hooks_to_load)
 
@@ -727,7 +831,7 @@ class LiveEmulatorManager:
                     self._session_status = "streaming"
 
                 self.push_event(
-                    {"type": "session", "data": {"message": f"Injected {len(hooks_to_load)} Frida hooks cleanly — interact with the app on emulator screen"}},
+                    {"type": "session", "data": {"message": f"Injecting {len(hooks_to_load)} Frida hooks sequentially (one by one) into {package_name}..."}},
                     package_name=package_name,
                 )
             except Exception as e:
@@ -746,6 +850,8 @@ class LiveEmulatorManager:
             script = self._frida_script
             session = self._frida_session
             was_running = self._session_running
+            pkg = self._session_pkg or self._active_target_pkg
+            hook_counts = dict(self._hook_counts)
             self._frida_script = None
             self._frida_session = None
             self._session_running = False
@@ -762,7 +868,33 @@ class LiveEmulatorManager:
         if script or session:
             threading.Thread(target=_cleanup, daemon=True).start()
             if not silent:
-                self.push_event({"type": "session", "data": {"message": "Detached live Frida session"}})
+                total_hits = sum(hook_counts.values())
+                self.push_event({"type": "frida_summary", "data": {"message": f"Detached live Frida session from {pkg or 'target'} · Total runtime hook intercepts: {total_hits}", "severity": "info"}}, package_name=pkg)
+                with self._lock:
+                    live_findings = [
+                        {
+                            "title": f"Runtime {e['type'].replace('_', ' ').title()}",
+                            "severity": e.get("severity", "info"),
+                            "description": e.get("summary", ""),
+                            "category": "frida-runtime",
+                            "evidence": e.get("summary", ""),
+                        }
+                        for e in self._events
+                        if e.get("source") == "live" and e.get("type") in {h[0] for h in _ALL_HOOKS} and e.get("severity") in ("critical", "high", "medium")
+                    ]
+                    self._latest_dynamic_summary = {
+                        "package_name": pkg,
+                        "platform": "android",
+                        "frida_executed": True,
+                        "frida_status": "live_session_stopped",
+                        "hooks_log": [f"Attached live to {pkg}", f"Hook hits: {total_hits}"],
+                        "checks": [f"Live Frida Hook: {k} ({v} hits)" for k, v in hook_counts.items()],
+                        "runtime_counts": hook_counts,
+                        "findings_count": len(live_findings),
+                        "indicators_count": total_hits,
+                        "findings": live_findings[:25],
+                        "scripts": {},
+                    }
         return {"ok": True, "status": "stopped"}
 
 

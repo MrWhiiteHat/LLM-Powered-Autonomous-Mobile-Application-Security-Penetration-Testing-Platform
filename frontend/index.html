@@ -566,13 +566,13 @@
           <div class="grid grid-cols-1 xl:grid-cols-12 gap-gutter-lg items-start">
             <article class="xl:col-span-7 bg-brand-card border border-border rounded p-gutter-xl">
               <div id="drop-zone" class="border-2 border-dashed border-border hover:border-primary/60 rounded bg-surface/80 p-10 text-center transition-colors cursor-pointer flex flex-col items-center justify-center gap-gutter-md">
-                <input type="file" id="file-input" accept=".apk,.ipa,.xapk" hidden>
+                <input type="file" id="file-input" accept=".apk,.ipa,.xapk,.apks" multiple hidden>
                 <div class="w-14 h-14 rounded-full bg-primary-container/70 border border-primary/40 flex items-center justify-center text-primary">
                   <span class="material-symbols-outlined text-display-lg">upload_file</span>
                 </div>
                 <div class="flex flex-col gap-gutter-xs">
-                  <p class="font-title text-headline-md text-on-surface">Drop your <span class="font-mono text-primary">.APK</span>, <span class="font-mono text-primary">.IPA</span>, or <span class="font-mono text-primary">.XAPK</span> file here</p>
-                  <p class="text-body-sm text-on-surface-muted">Analysis starts immediately after upload—everything remains on your local computer.</p>
+                  <p class="font-title text-headline-md text-on-surface">Drop <span class="font-mono text-primary">.APK</span>, <span class="font-mono text-primary">.XAPK</span>, <span class="font-mono text-primary">.APKS</span>, or <span class="font-mono text-primary">.IPA</span> here</p>
+                  <p class="text-body-sm text-on-surface-muted">Supports single APKs, full Play Bundles (.XAPK/.APKS), or multi-selected split APKs—analysis runs 100% locally.</p>
                 </div>
                 <div class="pt-gutter-sm">
                   <button type="button" id="browse-btn" class="inline-flex items-center gap-gutter-sm px-6 py-2.5 rounded-sm bg-primary text-on-primary font-label text-body-md font-medium hover:bg-on-primary-container transition-colors">
@@ -873,6 +873,13 @@
                 <div id="pipeline-frida-feed" class="bg-brand-canvas border border-border rounded-sm p-gutter-md font-mono text-mono-sm h-64 overflow-y-auto flex flex-col gap-1.5">
                   <div class="t-line"><span class="t-tag-init">[FRIDA]</span> Waiting for Phase 7 runtime hook events...</div>
                 </div>
+                <div id="pipeline-dynamic-output-box" class="hidden mt-1 p-gutter-sm rounded-sm bg-surface border border-primary/40 flex flex-wrap items-center justify-between gap-2">
+                  <div class="flex flex-col">
+                    <span id="pipeline-dyn-out-title" class="font-mono text-mono-sm font-semibold text-on-surface">Dynamic Analysis Finished</span>
+                    <span id="pipeline-dyn-out-meta" class="font-mono text-[11px] text-on-surface-muted">0 findings · 0 hooks fired</span>
+                  </div>
+                  <button type="button" onclick="switchView('frida')" class="px-2.5 py-1 rounded-xs bg-primary-container border border-primary/40 text-on-primary-container font-mono text-mono-sm hover:bg-primary hover:text-on-primary">View Dynamic Output</button>
+                </div>
               </div>
             </div>
           </section>
@@ -1152,6 +1159,11 @@
               <p class="text-body-sm text-on-surface-muted">Interact directly with your live Android emulator screen while toggling &amp; streaming real-time Frida hooks.</p>
             </div>
             <div class="flex flex-wrap items-center gap-gutter-sm">
+              <button type="button" onclick="openFridaOutputAndFindings()" class="inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-sm rounded-sm bg-secondary-container/70 border border-secondary/40 text-secondary font-label text-label-lg hover:bg-secondary hover:text-on-secondary transition-colors">
+                <span class="material-symbols-outlined text-title-md">fact_check</span>
+                <span>View Output &amp; Findings</span>
+                <span id="frida-top-findings-badge" class="font-mono text-mono-sm px-1.5 py-0.5 rounded-xs bg-surface-elevated border border-border text-on-surface tabular-nums">0</span>
+              </button>
               <button type="button" onclick="refreshFridaLabStatus()" class="inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-sm rounded-sm bg-surface-elevated border border-border text-on-surface font-label text-label-lg hover:bg-surface-hover">
                 <span class="material-symbols-outlined text-title-md">refresh</span>
                 <span>Refresh Device</span>
@@ -1255,12 +1267,107 @@
                     <button type="button" onclick="copyFridaFeed()" class="font-mono text-mono-sm px-2.5 py-0.5 rounded-xs bg-surface border border-border text-on-surface hover:border-primary/50">Copy</button>
                   </div>
                 </div>
-                <div id="frida-live-feed" class="p-gutter-md font-mono text-mono-sm bg-brand-canvas h-[380px] overflow-y-auto flex flex-col gap-1.5">
-                  <div class="t-line"><span class="t-tag-init">[FRIDA]</span> Select a package on your emulator and click <strong>Start Hooks</strong> to stream runtime Cipher, SSL, SQL, WebView, and Logcat secrets live.</div>
+                <div id="frida-live-feed" class="p-gutter-md font-mono text-mono-sm bg-brand-canvas h-[340px] overflow-y-auto flex flex-col gap-1.5">
+                  <div class="t-line"><span class="t-tag-init">[FRIDA]</span> Run an app scan or click <strong>Start Hooks</strong> to stream ADB, Frida attach, dynamic probe, Cipher, SSL, SQL, WebView, and Logcat analysis logs live.</div>
                 </div>
               </article>
             </div>
           </div>
+
+          <!-- Full-Width Dedicated Viewer: Dynamic Analysis & Frida Analysis Output & Findings -->
+          <article id="frida-dynamic-output-card" class="bg-surface-elevated border border-border rounded overflow-hidden flex flex-col">
+            <div class="px-gutter-lg py-gutter-md border-b border-border flex flex-wrap items-center justify-between gap-gutter-sm">
+              <div class="flex items-center gap-gutter-sm">
+                <span class="material-symbols-outlined text-secondary text-title-md">fact_check</span>
+                <div>
+                  <h2 class="font-title text-title-md text-on-surface">DYNAMIC &amp; FRIDA ANALYSIS · VIEW OUTPUT &amp; FINDINGS</h2>
+                  <p class="font-mono text-[11px] text-on-surface-muted">Inspect captured Dynamic Analysis probes, live Frida DBI runtime findings, and hook execution output.</p>
+                </div>
+              </div>
+              <div class="flex flex-wrap items-center gap-gutter-xs">
+                <span id="frida-output-status-pill" class="font-mono text-mono-sm px-2.5 py-0.5 rounded-xs bg-surface border border-border text-on-surface-muted">STANDBY</span>
+                <button type="button" onclick="copyDynamicOutputSummary()" class="font-mono text-mono-sm px-2.5 py-1 rounded-xs bg-surface border border-border text-on-surface hover:border-primary/50">Copy Output</button>
+                <button type="button" onclick="clearDynamicOutput()" class="font-mono text-mono-sm px-2.5 py-1 rounded-xs bg-surface border border-border text-on-surface hover:border-critical/50">Clear Output</button>
+                <button type="button" onclick="switchView('phase-dynamic')" class="font-mono text-mono-sm px-2.5 py-1 rounded-xs bg-primary-container border border-primary/40 text-on-primary-container hover:bg-primary hover:text-on-primary">All Findings</button>
+              </div>
+            </div>
+
+            <div class="p-gutter-lg flex flex-col gap-gutter-md">
+              <div class="grid grid-cols-2 lg:grid-cols-4 gap-gutter-sm">
+                <div class="p-gutter-sm rounded-sm bg-surface border border-border">
+                  <span class="font-mono text-[10px] uppercase text-on-surface-subtle block">Live Process</span>
+                  <span id="frida-out-process" class="font-mono text-mono-sm font-semibold text-on-surface block mt-1 truncate">Standby</span>
+                </div>
+                <div class="p-gutter-sm rounded-sm bg-surface border border-border">
+                  <span class="font-mono text-[10px] uppercase text-on-surface-subtle block">Injected Hooks (1-by-1)</span>
+                  <span id="frida-out-hooks" class="font-headline text-title-lg text-on-surface tabular-nums">0 / 7</span>
+                </div>
+                <div class="p-gutter-sm rounded-sm bg-surface border border-border">
+                  <span class="font-mono text-[10px] uppercase text-on-surface-subtle block">Dynamic &amp; Frida Findings</span>
+                  <div class="flex items-baseline gap-2">
+                    <span id="frida-out-findings-count" class="font-headline text-title-lg text-primary tabular-nums">0</span>
+                    <span id="frida-out-findings-split" class="font-mono text-[10px] text-on-surface-muted">0 Dynamic · 0 Frida</span>
+                  </div>
+                </div>
+                <div class="p-gutter-sm rounded-sm bg-surface border border-border">
+                  <span class="font-mono text-[10px] uppercase text-on-surface-subtle block">Execution Mode</span>
+                  <span id="frida-out-mode" class="font-mono text-mono-sm font-semibold text-on-surface block mt-1">Standby</span>
+                </div>
+              </div>
+
+              <!-- View Filter Tabs: All | Dynamic Analysis | Frida Analysis | Output & Process Log -->
+              <div id="frida-out-tabs" class="flex flex-wrap items-center gap-gutter-xs border-b border-border pb-gutter-sm">
+                <button type="button" data-frida-tab="all" onclick="setFridaOutputTab('all')" class="px-gutter-md py-1.5 rounded-xs font-mono text-mono-sm bg-primary-container border border-primary/50 text-on-primary-container">
+                  All Output &amp; Findings
+                </button>
+                <button type="button" data-frida-tab="dynamic" onclick="setFridaOutputTab('dynamic')" class="px-gutter-md py-1.5 rounded-xs font-mono text-mono-sm bg-surface border border-border text-on-surface-muted hover:text-on-surface inline-flex items-center gap-1.5">
+                  <span>Dynamic Analysis Findings</span>
+                  <span id="frida-tab-dyn-cnt" class="px-1.5 py-0.2 rounded-xs bg-surface-elevated text-on-surface tabular-nums">0</span>
+                </button>
+                <button type="button" data-frida-tab="frida" onclick="setFridaOutputTab('frida')" class="px-gutter-md py-1.5 rounded-xs font-mono text-mono-sm bg-surface border border-border text-on-surface-muted hover:text-on-surface inline-flex items-center gap-1.5">
+                  <span>Frida Analysis Findings</span>
+                  <span id="frida-tab-frida-cnt" class="px-1.5 py-0.2 rounded-xs bg-surface-elevated text-on-surface tabular-nums">0</span>
+                </button>
+                <button type="button" data-frida-tab="logs" onclick="setFridaOutputTab('logs')" class="px-gutter-md py-1.5 rounded-xs font-mono text-mono-sm bg-surface border border-border text-on-surface-muted hover:text-on-surface">
+                  Runtime Output &amp; Process Log
+                </button>
+              </div>
+
+              <!-- Findings Output List (Filtered by active tab) -->
+              <div id="frida-panel-findings" class="flex flex-col gap-2">
+                <div class="flex items-center justify-between">
+                  <span id="frida-findings-section-label" class="font-mono text-[11px] text-on-surface-subtle uppercase">Captured Dynamic &amp; Frida Analysis Findings (Click a card to inspect evidence &amp; remediation)</span>
+                </div>
+                <div id="frida-out-findings-list" class="grid grid-cols-1 lg:grid-cols-2 items-start gap-2.5 max-h-[460px] overflow-y-auto pr-1">
+                  <div class="lg:col-span-2 p-gutter-md rounded-sm bg-brand-canvas border border-border font-mono text-mono-sm text-on-surface-muted">
+                    Dynamic &amp; Frida analysis findings will appear here automatically once Phase 7 or a Live Frida session completes.
+                  </div>
+                </div>
+              </div>
+
+              <!-- Runtime Process, 1-by-1 Injection, Counters & Probe Telemetry -->
+              <div id="frida-panel-telemetry" class="grid grid-cols-1 lg:grid-cols-12 gap-gutter-md">
+                <div class="lg:col-span-5 p-gutter-md rounded-sm bg-brand-canvas border border-border flex flex-col gap-2">
+                  <div class="flex items-center justify-between gap-2">
+                    <span class="font-mono text-[11px] text-secondary uppercase">Live Process &amp; Hook Injection (1-by-1)</span>
+                    <span id="frida-live-proc-pill" class="font-mono text-[10px] px-1.5 py-0.5 rounded-xs bg-surface border border-border text-on-surface-muted">IDLE</span>
+                  </div>
+                  <div id="frida-out-hook-pipeline" class="font-mono text-mono-sm text-on-surface-muted flex flex-col gap-1 max-h-[210px] overflow-y-auto">
+                    <span>Waiting to attach &amp; inject hooks sequentially...</span>
+                  </div>
+                </div>
+                <div class="lg:col-span-7 p-gutter-md rounded-sm bg-brand-canvas border border-border flex flex-col gap-2">
+                  <div class="flex flex-wrap items-center justify-between gap-2">
+                    <span class="font-mono text-[11px] text-secondary uppercase">Dynamic Probes &amp; Frida Runtime Telemetry Output</span>
+                    <span id="frida-out-runtime-counters" class="font-mono text-[10px] text-on-surface-subtle">Crypto: 0 · SSL: 0 · SQL: 0 · WebView: 0 · Prefs: 0 · Files: 0 · Logs: 0</span>
+                  </div>
+                  <div id="frida-out-checks-list" class="font-mono text-mono-sm text-on-surface-muted flex flex-col gap-1 max-h-[210px] overflow-y-auto">
+                    <span>Waiting for Phase 7 probe telemetry...</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </article>
         </section>
 
         <!-- =========================================================
@@ -1327,6 +1434,6 @@
   <script src="/static/vendor/three.min.js?v=23.0"></script>
   <script src="/static/msa-3d-scene.js?v=23.0"></script>
   <script src="/static/msa-pipeline-3d.js?v=23.0"></script>
-  <script src="/static/app.js?v=23.0"></script>
+  <script src="/static/app.js?v=24.0"></script>
 </body>
 </html>
