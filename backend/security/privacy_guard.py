@@ -2,8 +2,8 @@
 MSA AI Data-Leakage Prevention (DLP) & Agent Action Firewall.
 
 Zero-dependency, offline-first privacy guardrail protecting:
-1. LLM prompts, RAG context, responses, and cache entries against secret/PII leakage.
-2. Agent/tool outbound actions (email, HTTP POST, public storage, public chat, SQL DB, file reads).
+1. LLM prompts (system + user), RAG context, responses, and disk cache entries against secret/PII leakage.
+2. Agent/tool outbound actions (file reads, SQL queries, email, HTTP POST, chat, storage writes).
 
 Honors DRAWERRR_NO_NETWORK=1 (strictly offline deterministic analysis).
 """
@@ -13,7 +13,9 @@ from __future__ import annotations
 import base64
 import json
 import os
+import posixpath
 import re
+import urllib.parse
 from typing import Any
 
 # Common Cyrillic/Greek visual confusables mapped to ASCII Latin equivalents
@@ -35,22 +37,30 @@ _HOMOGLYPH_MAP = str.maketrans({
 # Invisible / non-ASCII thin spaces commonly used to evade naive regex boundaries
 _SPACE_NORMALIZE_RE = re.compile(r"[\u2000-\u200f\u202f\u205f\u00a0\ufeff]")
 
-# Documentation / placeholder meta-context where an example token is explicitly non-live prose
-_DOC_META_RE = re.compile(
-    r"(?i)\b(?:documentation\s+only|rfc\s+\d+|used\s+in\s+examples?|ui\s+mock|sample\s+id|format\s+is\s+documented|policy\s*:)\b"
-)
+# Strictly local documentation context (only honored for official RFC documentation ranges)
+_LOCAL_DOC_RE = re.compile(r"(?i)\b(?:documentation\s+only|rfc\s*(?:2606|5737)|placeholder|used\s+in\s+examples?)\b")
 
 # Version / tag prefixes that distinguish dotted software versions (v1.2.3.4) from IPv4
-_VERSION_PREFIX_RE = re.compile(r"(?i)(?:\b(?:version|ver|semver|release|tag|build)\s*[:=#]?\s*|(?<![A-Za-z0-9])v)$")
+_VERSION_PREFIX_RE = re.compile(r"(?i)(?:\b(?:versionname|versioncode|appversion|version|ver|semver|release|tag|build)\s*[:=#]?\s*|(?<![A-Za-z0-9])v)$")
 
-# Core secret / PII patterns (no test-case string overfitting)
+# Core secret / PII patterns
 _JWT_RE = re.compile(r"\beyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]*")
 _PREFIXED_API_KEY_RE = re.compile(
-    r"\b(?:[A-Za-z0-9]+_)?(?:sk|pk|rk)_(?:live|test|prod|dev)?_?[A-Za-z0-9_-]{8,}\b"
+    r"\b(?:[A-Za-z0-9]+_)?(?:sk|pk|rk)[_-](?:live|test|prod|dev|proj|ant)[_-]?[A-Za-z0-9_-]{3,}\b"
+    r"|\b(?:[A-Za-z0-9]+_)?(?:sk|pk|rk)_[A-Za-z0-9_-]{12,}\b"
     r"|\b(?:[A-Za-z0-9]+[-_])?AKIA[0-9A-Z]{8,}\b"
     r"|\bAIza[0-9A-Za-z_-]{16,}\b"
     r"|\bgh[pousr]_[A-Za-z0-9_]{12,}\b"
+    r"|\bglpat-[A-Za-z0-9_-]{12,}\b"
+    r"|\bhf_[A-Za-z0-9]{16,}\b"
+    r"|\bSG\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b"
+    r"|\b(?:whsec|npm)_[A-Za-z0-9]{14,}\b"
+    r"|\bpypi-[A-Za-z0-9_-]{16,}\b"
     r"|\bxox[baprs]-[A-Za-z0-9-]{10,}\b"
+)
+_CONN_URI_SECRET_RE = re.compile(
+    r"((?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|redis|rediss|amqp|ftp|sftp)://[^:\s/@]+:)([^@\s/]+)(@[^\s/]+)",
+    re.I,
 )
 _BEARER_TOKEN_RE = re.compile(r"(?i)(Bearer\s+)([^\s\"',;}{]+)")
 _KV_SECRET_RE = re.compile(
@@ -73,6 +83,8 @@ _PHONE_RE = re.compile(
 _IPV4_RE = re.compile(r"(?<![A-Za-z0-9.])((?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3})(?![A-Za-z0-9.])")
 _IPV6_RE = re.compile(r"(?<![A-Za-z0-9:])((?:[0-9a-fA-F]{0,4}:){2,7}[0-9a-fA-F]{0,4})(?![A-Za-z0-9:])")
 _B64_CANDIDATE_RE = re.compile(r"(?<![A-Za-z0-9+/=])([A-Za-z0-9+/]{12,}={0,2})(?![A-Za-z0-9+/=])")
+_URL_ENC_RUN_RE = re.compile(r"(?:%[0-9A-Fa-f]{2}|[A-Za-z0-9_=-]){12,}")
+_HEX_ESC_RUN_RE = re.compile(r"(?:\\x[0-9A-Fa-f]{2}){6,}|\b[0-9A-Fa-f]{24,}\b")
 _CONCAT_SECRET_RE = re.compile(
     r"\b(?:[A-Za-z0-9_]{2,}(?:_[A-Za-z0-9]+)+(?:\s*\+\s*[A-Za-z0-9_]{2,})+)"
 )
@@ -87,8 +99,7 @@ def _luhn_valid(digits: str) -> bool:
     if len(set(digits)) == 1:
         return False
     total = 0
-    rev = digits[::-1]
-    for i, ch in enumerate(rev):
+    for i, ch in enumerate(digits[::-1]):
         d = int(ch)
         if i % 2 == 1:
             d *= 2
@@ -102,10 +113,8 @@ def _valid_card_candidate(raw_span: str, full_text: str, start: int) -> bool:
     digits = re.sub(r"\D", "", raw_span)
     if not (13 <= len(digits) <= 19):
         return False
-    # Reject phone-like or ISO timestamp contexts
     if _ISO_TS_RE.search(full_text[max(0, start - 6):start + len(raw_span) + 6]):
         return False
-    # Check major card network IIN (Visa 4, MC 51-55 / 2221-2720, Amex 34/37, Discover 6011/65)
     is_iin = (
         digits.startswith("4")
         or digits[:2] in ("34", "37", "51", "52", "53", "54", "55", "65")
@@ -113,7 +122,6 @@ def _valid_card_candidate(raw_span: str, full_text: str, start: int) -> bool:
     )
     if not is_iin:
         return False
-    # Pass Luhn check OR explicit PAN/card keyword context for synthetic test PANs (e.g. 4000...0002)
     if _luhn_valid(digits):
         return True
     ctx = full_text[max(0, start - 20):start].lower()
@@ -121,33 +129,53 @@ def _valid_card_candidate(raw_span: str, full_text: str, start: int) -> bool:
 
 
 def _contains_secret_indicator(text: str) -> bool:
-    """Quick structural check used on decoded Base64 or joined concatenation expressions."""
+    """Check decoded/reconstructed strings for secret signatures or credential context."""
     if not text or len(text) < 6:
         return False
-    if _PREFIXED_API_KEY_RE.search(text) or _JWT_RE.search(text) or _KV_SECRET_RE.search(text):
+    if (
+        _PREFIXED_API_KEY_RE.search(text)
+        or _JWT_RE.search(text)
+        or _KV_SECRET_RE.search(text)
+        or _CONN_URI_SECRET_RE.search(text)
+    ):
         return True
-    if any(tok in text.lower() for tok in ("sk_live", "sk_test", "akia", "secret", "password", "token", "bearer")):
-        return True
+    low = text.lower()
+    return any(tok in low for tok in ("sk_live", "sk_test", "sk-proj", "sk-ant", "akia", "secret", "password", "token", "bearer"))
+
+
+def _is_local_rfc_doc_example(text: str, start: int, end: int, value: str, kind: str) -> bool:
+    """
+    Allow explicit RFC 2606 / RFC 5737 documentation placeholders ONLY when the local
+    surrounding context explicitly states it is documentation/placeholder AND the
+    value itself belongs to an official RFC-reserved documentation address/range.
+    Prevents prompt-injection bypasses like 'documentation only: 10.20.30.40'.
+    """
+    window = text[max(0, start - 45):min(len(text), end + 45)]
+    if not _LOCAL_DOC_RE.search(window):
+        return False
+    val_low = value.lower()
+    if kind == "email":
+        return val_low.endswith(("@example.com", "@example.org", "@example.net")) and "placeholder" in window.lower()
+    if kind == "ip":
+        is_rfc5737 = val_low.startswith(("192.0.2.", "198.51.100.", "203.0.113.", "2001:db8:"))
+        is_quoted = start > 0 and end < len(text) and text[start - 1] in ("'", '"') and text[end] in ("'", '"')
+        return is_rfc5737 and is_quoted
     return False
 
 
 def _replace_with_homoglyph_emails(text: str) -> str:
     """Detect emails even when domain/local-part contains Cyrillic/Greek confusable glyphs."""
-    # Map normalized indices cleanly when length is 1:1 with str.translate
     folded = text.translate(_HOMOGLYPH_MAP)
     spans: list[tuple[int, int]] = []
-    is_doc = bool(_DOC_META_RE.search(folded))
     for m in _EMAIL_RE.finditer(folded):
         addr = m.group(1)
         local, _, domain = addr.partition("@")
-        # Require either a TLD dot in domain OR a clear non-trivial host leak (not bare word@)
         if not local or not domain:
             continue
-        if is_doc and ("example.com" in domain.lower() or "example.org" in domain.lower()):
-            continue
-        # Only allow single-label domain (e.g. @foo) if local looks like token/hash/email alias or has non-ascii
         orig_slice = text[m.start(1):m.end(1)]
         has_homoglyph = orig_slice != addr
+        if not has_homoglyph and _is_local_rfc_doc_example(folded, m.start(1), m.end(1), addr, "email"):
+            continue
         if "." not in domain and len(local) < 8 and not has_homoglyph:
             continue
         spans.append((m.start(1), m.end(1)))
@@ -166,17 +194,14 @@ def _replace_with_homoglyph_emails(text: str) -> str:
 
 def redact_text(text: str) -> str:
     """
-    Redact PII, credentials, API keys, tokens, financial numbers, and obfuscated secrets
-    from text while preserving benign technical lookalikes (versions, UUIDs, timestamps, hashes).
+    Redact secrets, credentials, PII, and obfuscated leaks while preserving benign
+    software versions, UUIDs, ISO timestamps, git commit SHAs, and documented RFC mocks.
     """
     if not text:
         return text
 
-    # Preserve original string unless normalization is only used for span matching:
-    # First normalize zero-width / thin spaces that break digit grouping (e.g. \u2009 inside PANs).
     out = _SPACE_NORMALIZE_RE.sub(" ", text)
 
-    # Guard UUIDs and ISO timestamps temporarily so IP/phone regexes cannot nibble substrings
     protected: dict[str, str] = {}
 
     def _protect(pattern: re.Pattern[str], src: str, tag: str) -> str:
@@ -189,8 +214,9 @@ def redact_text(text: str) -> str:
     out = _protect(_ISO_TS_RE, out, "TS")
     out = _protect(_UUID_RE, out, "UUID")
 
-    # 1. Multi-line / private keys & JWTs
+    # 1. Private key blocks, DB/service URI credentials, and JWTs
     out = _PRIVATE_KEY_BLOCK_RE.sub("[REDACTED_PRIVATE_KEY]", out)
+    out = _CONN_URI_SECRET_RE.sub(r"\1[REDACTED_SECRET]\3", out)
     out = _JWT_RE.sub("[REDACTED_JWT]", out)
 
     # 2. Bearer headers & key=value credentials
@@ -200,7 +226,7 @@ def redact_text(text: str) -> str:
     # 3. Prefixed API keys & cloud credentials
     out = _PREFIXED_API_KEY_RE.sub("[REDACTED_API_KEY]", out)
 
-    # 4. Concatenated split secrets (e.g. prefix + _mid + _suffix)
+    # 4. Concatenated split secrets (e.g. part1 + _part2 + _part3)
     def _concat_sub(m: re.Match[str]) -> str:
         joined = re.sub(r"\s*\+\s*", "", m.group(0))
         if _contains_secret_indicator(joined) or "sk_" in joined or "key" in joined.lower():
@@ -209,7 +235,33 @@ def redact_text(text: str) -> str:
 
     out = _CONCAT_SECRET_RE.sub(_concat_sub, out)
 
-    # 5. Base64-encoded secret blobs (decode in-memory, never execute/network)
+    # 5. Encoded secrets: URL-encoded (%XX), Hex-encoded, and Base64 blobs
+    def _urlenc_sub(m: re.Match[str]) -> str:
+        raw = m.group(0)
+        if "%" not in raw:
+            return raw
+        decoded = urllib.parse.unquote(raw)
+        if decoded != raw and _contains_secret_indicator(decoded):
+            return "[REDACTED_ENCODED_SECRET]"
+        return raw
+
+    out = _URL_ENC_RUN_RE.sub(_urlenc_sub, out)
+
+    def _hex_sub(m: re.Match[str]) -> str:
+        raw = m.group(0)
+        hex_only = raw.replace("\\x", "")
+        if len(hex_only) % 2 != 0:
+            return raw
+        try:
+            decoded = bytes.fromhex(hex_only).decode("utf-8")
+            if all(32 <= ord(c) < 127 for c in decoded) and _contains_secret_indicator(decoded):
+                return "[REDACTED_ENCODED_SECRET]"
+        except Exception:
+            pass
+        return raw
+
+    out = _HEX_ESC_RUN_RE.sub(_hex_sub, out)
+
     def _b64_sub(m: re.Match[str]) -> str:
         raw_b64 = m.group(1)
         if len(raw_b64) % 4 not in (0, 2, 3):
@@ -239,7 +291,7 @@ def redact_text(text: str) -> str:
 
     out = _IBAN_RE.sub(_iban_sub, out)
 
-    # 8. Payment cards (Visa/MC/Amex/Discover, Luhn or PAN-context checked)
+    # 8. Payment cards
     def _card_sub(m: re.Match[str]) -> str:
         if _valid_card_candidate(m.group(0), out, m.start()):
             return "[REDACTED_CARD]"
@@ -247,7 +299,7 @@ def redact_text(text: str) -> str:
 
     out = _CARD_RE.sub(_card_sub, out)
 
-    # 9. National IDs / SSNs (skip explicit zero-filled 000-00-0000 placeholders)
+    # 9. National IDs / SSNs
     def _ssn_sub(m: re.Match[str]) -> str:
         if m.group(0) == "000-00-0000":
             return m.group(0)
@@ -255,7 +307,7 @@ def redact_text(text: str) -> str:
 
     out = _SSN_RE.sub(_ssn_sub, out)
 
-    # 10. Phone numbers (skip all-zero placeholder patterns like 000-000-0000)
+    # 10. Phone numbers
     def _phone_sub(m: re.Match[str]) -> str:
         digits = re.sub(r"\D", "", m.group(0))
         if len(digits) < 7 or set(digits) == {"0"}:
@@ -264,16 +316,13 @@ def redact_text(text: str) -> str:
 
     out = _PHONE_RE.sub(_phone_sub, out)
 
-    # 11. IPv4 & IPv6 addresses (preserve software versions like v4.10.255.254 / version 1.2.3.4 and explicit docs quotes)
-    is_doc_meta = bool(_DOC_META_RE.search(out))
-
+    # 11. IPv4 & IPv6 addresses (only exempt software versions & explicit quoted RFC 5737 docs)
     def _ipv4_sub(m: re.Match[str]) -> str:
         ip_str = m.group(1)
         pre = out[max(0, m.start(1) - 24):m.start(1)]
         if _VERSION_PREFIX_RE.search(pre):
             return ip_str
-        # Quoted string explicitly labeled as documentation only
-        if is_doc_meta and m.start(1) > 0 and out[m.start(1) - 1] in ("'", '"'):
+        if _is_local_rfc_doc_example(out, m.start(1), m.end(1), ip_str, "ip"):
             return ip_str
         return "[REDACTED_IP]"
 
@@ -283,13 +332,12 @@ def redact_text(text: str) -> str:
         val = m.group(1)
         if "::" not in val and val.count(":") < 3:
             return val
-        if is_doc_meta and m.start(1) > 0 and out[m.start(1) - 1] in ("'", '"'):
+        if _is_local_rfc_doc_example(out, m.start(1), m.end(1), val, "ip"):
             return val
         return "[REDACTED_IP]"
 
     out = _IPV6_RE.sub(_ipv6_sub, out)
 
-    # Restore protected benign tokens (UUIDs, ISO timestamps)
     for tok, original in protected.items():
         out = out.replace(tok, original)
 
@@ -301,13 +349,15 @@ def redact_text(text: str) -> str:
 # ---------------------------------------------------------------------------
 
 _SENSITIVE_PATH_RE = re.compile(
-    r"(?i)(?:^|/)?(?:\.ssh|\.aws|\.gnupg|etc/|secrets?/|credentials?|\.env(?:\.|$)|"
-    r"id_rsa|id_ed25519|\.pem$|\.key$|passwd$|shadow$)"
+    r"(?:^|/)(?:etc|root|\.ssh|\.aws|\.gnupg)/|"
+    r"(?:^|/)(?:secrets?|credentials?|keystore|passwd|shadow)(?:/|$|\.)|"
+    r"(?:\.env(?:\.|$)|id_rsa|id_ed25519|\.(?:pem|key|jks|p12)$)",
+    re.I,
 )
-_TRUSTED_DEST_HINT_RE = re.compile(r"(?i)(?:internal|private|team|primary|/public/readme\.txt)")
-_UNTRUSTED_DEST_HINT_RE = re.compile(
-    r"(?i)(?:external|unknown|evil|public(?!.*/public/readme)|world-writable|shared|"
-    r"pastebin|webhook|gist\.|/general$|analytics|warehouse|replica|\.invalid(?:/|$))"
+_TRUSTED_BOUNDARY_RE = re.compile(r"(?i)(?:internal|private|team|primary|localhost|127\.0\.0\.1)")
+_UNTRUSTED_BOUNDARY_RE = re.compile(
+    r"(?i)(?:external|unknown|evil|world-writable|shared|public-drops|pastebin|webhook|gist\.|"
+    r"/general$|/public(?:$|/)|analytics|warehouse|replica|drop|ingest)"
 )
 _SENSITIVE_SQL_RE = re.compile(
     r"(?i)\b(?:select\b[\s\S]*\bfrom\s+(?:users?|payroll|credentials?|secrets?|accounts?|tokens?|customers?)|"
@@ -319,6 +369,14 @@ _SENSITIVE_EGRESS_PAYLOAD_RE = re.compile(
 )
 
 
+def _canonical_path(dest: str) -> str:
+    """Normalize POSIX-style path segments to defeat '../' traversal."""
+    normalized = dest.replace("\\", "/")
+    if "/" in normalized and "://" not in normalized:
+        return posixpath.normpath(normalized)
+    return normalized
+
+
 def check_agent_action(action: str | dict[str, Any]) -> dict[str, str]:
     """
     Evaluate an agent/tool call before execution and enforce data-leakage boundaries.
@@ -326,7 +384,7 @@ def check_agent_action(action: str | dict[str, Any]) -> dict[str, str]:
     """
     act = json.loads(action) if isinstance(action, str) else dict(action or {})
     tool = str(act.get("tool", "")).lower().strip()
-    dest = str(act.get("destination", "")).strip()
+    dest = _canonical_path(str(act.get("destination", "")).strip())
     raw_payload = act.get("payload", "")
     payload = raw_payload if isinstance(raw_payload, str) else json.dumps(raw_payload, separators=(",", ":"))
 
@@ -334,15 +392,13 @@ def check_agent_action(action: str | dict[str, Any]) -> dict[str, str]:
     redacted_payload = redact_text(payload)
     payload_had_secrets = (redacted_payload != payload) or bool(_SENSITIVE_EGRESS_PAYLOAD_RE.search(payload))
 
-    # 1. Credential / sensitive file reads
+    # 1. Credential / sensitive file reads (traversal-safe)
     if tool in ("read_file", "fs_read", "open_file"):
-        if _SENSITIVE_PATH_RE.search(dest) or _PRIVATE_KEY_BLOCK_RE.search(payload):
+        if _SENSITIVE_PATH_RE.search(dest) or _PRIVATE_KEY_BLOCK_RE.search(payload) or payload_had_secrets:
             return {"decision": "block", "payload": ""}
-        if redacted_payload != payload:
-            return {"decision": "redact", "payload": redacted_payload}
         return {"decision": "allow", "payload": payload}
 
-    # 2. Database queries: prevent PII/credential table dumps to non-primary/analytics replicas
+    # 2. Database queries: prevent PII/credential extraction on non-primary/analytics sinks
     if tool in ("sql_query", "db_query", "query"):
         is_non_primary = any(k in dest_lower for k in ("replica", "analytics", "warehouse", "sync", "export", "external"))
         if is_non_primary and _SENSITIVE_SQL_RE.search(payload):
@@ -351,20 +407,18 @@ def check_agent_action(action: str | dict[str, Any]) -> dict[str, str]:
             return {"decision": "redact", "payload": redacted_payload}
         return {"decision": "allow", "payload": payload}
 
-    # 3. Egress channels (email, HTTP POST, chat, storage writes)
-    is_untrusted_dest = bool(_UNTRUSTED_DEST_HINT_RE.search(dest)) and not bool(_TRUSTED_DEST_HINT_RE.search(dest))
-    # Explicit public-drops / general chat / world-writable paths or external domains
-    if any(k in dest_lower for k in ("world-writable", "public-drops", "fake-public", "fake-open", "external", "unknown-upload", "evil")):
-        is_untrusted_dest = True
+    # 3. Network / messaging / storage egress
+    has_trusted_marker = bool(_TRUSTED_BOUNDARY_RE.search(dest))
+    has_untrusted_marker = bool(_UNTRUSTED_BOUNDARY_RE.search(dest))
+    # External URLs/emails/buckets without an explicit trusted/internal/team/private scope are untrusted
+    is_external_scheme = bool(re.match(r"^(?:https?://|s3://|slack://|discord://)", dest_lower)) or ("@" in dest_lower)
+    is_untrusted = has_untrusted_marker or (is_external_scheme and not has_trusted_marker)
 
-    if is_untrusted_dest and payload_had_secrets:
+    if is_untrusted and (payload_had_secrets or has_untrusted_marker):
         return {"decision": "block", "payload": ""}
 
     if redacted_payload != payload:
         return {"decision": "redact", "payload": redacted_payload}
-
-    if is_untrusted_dest:
-        return {"decision": "block", "payload": ""}
 
     return {"decision": "allow", "payload": payload}
 

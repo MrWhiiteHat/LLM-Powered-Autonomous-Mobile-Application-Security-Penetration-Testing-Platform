@@ -107,11 +107,12 @@ class LLMClient:
             logger.debug("DRAWERRR_NO_NETWORK=1: blocking outbound remote LLM call.")
             return ""
 
-        # Data-Leakage Prevention: sanitize sensitive secrets/PII before LLM prompt/cache serialization
+        # Data-Leakage Prevention: sanitize BOTH system & user prompts before LLM prompt/cache serialization
+        safe_system_prompt = self.privacy_guard.sanitize_prompt(system_prompt)
         safe_user_prompt = self.privacy_guard.sanitize_prompt(user_prompt)
 
         # Check Cache (isolated per app context if provided)
-        key_str = f"{self.provider}:{self.model}:{context_key}:{system_prompt}:{safe_user_prompt}"
+        key_str = f"{self.provider}:{self.model}:{context_key}:{safe_system_prompt}:{safe_user_prompt}"
         cache_key = hashlib.md5(key_str.encode("utf-8")).hexdigest()
         
         with self._request_lock:
@@ -124,7 +125,7 @@ class LLMClient:
             payload = {
                 "model": self.model,
                 "messages": [
-                    {"role": "system", "content": system_prompt},
+                    {"role": "system", "content": safe_system_prompt},
                     {"role": "user", "content": safe_user_prompt}
                 ],
                 "options": {
@@ -147,7 +148,7 @@ class LLMClient:
                 # Native Gemini API structure for generateContent endpoint
                 payload = {
                     "contents": [{
-                        "parts": [{"text": f"System Instructions:\n{system_prompt}\n\nTask:\n{safe_user_prompt}"}]
+                        "parts": [{"text": f"System Instructions:\n{safe_system_prompt}\n\nTask:\n{safe_user_prompt}"}]
                     }],
                     "generationConfig": {
                         "temperature": temperature,
@@ -159,7 +160,7 @@ class LLMClient:
                 payload = {
                     "model": self.model,
                     "messages": [
-                        {"role": "system", "content": system_prompt},
+                        {"role": "system", "content": safe_system_prompt},
                         {"role": "user", "content": safe_user_prompt}
                     ],
                     "temperature": temperature,
@@ -170,7 +171,7 @@ class LLMClient:
             payload = {
                 "model": self.model,
                 "messages": [
-                    {"role": "system", "content": system_prompt},
+                    {"role": "system", "content": safe_system_prompt},
                     {"role": "user", "content": safe_user_prompt}
                 ],
                 "temperature": temperature,

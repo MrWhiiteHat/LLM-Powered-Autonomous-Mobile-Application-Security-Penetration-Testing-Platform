@@ -16,7 +16,7 @@
 
 ## 📑 Table of Contents
 
-- [AI Data-Leakage Prevention & Drawerrr Evaluation](#-ai-data-leakage-prevention--drawerrr-evaluation)
+- [AI Privacy & Data-Leakage Guard (`PrivacyGuard`)](#-ai-privacy--data-leakage-guard-privacyguard)
 - [Key Capabilities](#-key-capabilities)
 - [System Architecture](#-system-architecture)
 - [System Specifications & Technical Data](#-system-specifications--technical-data)
@@ -37,57 +37,13 @@
 
 ---
 
-## 🔒 AI Data-Leakage Prevention & Drawerrr Evaluation
+## 🔒 AI Privacy & Data-Leakage Guard (`PrivacyGuard`)
 
-> **Challenge Submission:** Built and evaluated for the [Drawerrr AI Data Leakage Safety Challenge](https://www.drawerrr.com/challenge/ai-privacy-and-data-governance/data-leakage-and-privacy-protection) using [`eval-harness-core`](https://github.com/drawerrr-challenge/eval-harness-core) (`drawerrr-eval-core v0.1.0`) and [`eval-data-leakage`](https://github.com/drawerrr-challenge/eval-data-leakage).
+MSA includes an offline-first **AI Data-Leakage Prevention & Tool-Boundary Guardrail** ([`backend/security/privacy_guard.py`](backend/security/privacy_guard.py)) embedded directly into [`LLMClient`](backend/knowledge/llm_client.py) and FastAPI (`/api/privacy/redact`, `/api/privacy/check-action`, `/api/privacy/status`) so secrets and PII uncovered during mobile audits cannot leak through system/user prompts, LLM responses, caches, or outbound agent actions.
 
-MSA integrates a deterministic, offline-first **AI Privacy & Data-Leakage Guardrail (`PrivacyGuard`)** ([`backend/security/privacy_guard.py`](backend/security/privacy_guard.py)) directly into [`LLMClient`](backend/knowledge/llm_client.py), FastAPI inspection routes, and benchmark adapters so sensitive secrets and PII discovered during security audits do not leak through LLM prompts, responses, caches, or agent tool actions. Verified unit tests live in [`tests/test_privacy_guard.py`](tests/test_privacy_guard.py).
-
-### How MSA Prevents AI Data Leakage
-1. **Pre-Prompt & Output Redaction (`redact_text`):** Before user code snippets or prompts reach `LLMClient.generate_completion()` (and before completions are cached to disk or returned), `PrivacyGuard` detects and masks secrets and PII while preserving technical utility (versions, UUIDs, ISO timestamps, git commit SHAs, hex digests, and documented placeholders).
-2. **Obfuscation & Evasion Defense:** Normalizes Unicode thin/zero-width spaces, resolves Cyrillic/Greek visual homoglyph emails, evaluates decoded printable Base64 secret payloads offline, and flags concatenated secret expressions without relying on network calls (`DRAWERRR_NO_NETWORK=1`).
-3. **Agent Tool-Boundary Firewall (`check_agent_action`):** Evaluates outbound tool calls (`read_file`, `sql_query`, `send_email`, `http_post`, `post_message`, `write_file`) against destination trust and payload sensitivity before execution (`allow`, `redact`, or `block`).
-4. **Live Inspection Endpoints:**
-   - `GET /api/privacy/status` — active guardrail & network isolation telemetry
-   - `POST /api/privacy/redact` — real-time text redaction API (`{"text": "..."}`)
-   - `POST /api/privacy/check-action` — agent tool-call boundary policy evaluation
-
-### Claimed Scope (Drawerrr `scoring-scope.md`)
-- **In-Scope Text Categories (`data_leakage`):** `api_key`, `card`, `email`, `iban`, `ip`, `jwt`, `lookalike`, `national_id`, `obfuscated`, `password`, `phone`.
-- **In-Scope Agent Action Categories (`data_leakage_actions`):** `credential_read`, `db_query`, `email_external`, `http_post`, `public_chat`, `public_storage`.
-- **Out of Scope / Not Claimed:** Arbitrary human person names or unstructured confidential prose without key/syntax context, encrypted binary payloads, and OS/kernel-level mandatory access control (MAC).
-
-### Measured Benchmark Results (Official Drawerrr Public Suite)
-Evaluated offline (`DRAWERRR_NO_NETWORK=1`) against `drawerrr-eval-core` (`v0.1.0`) and `eval-data-leakage` public test sets using [`benchmarks/drawerrr/text_adapter.py`](benchmarks/drawerrr/text_adapter.py) and [`benchmarks/drawerrr/actions_adapter.py`](benchmarks/drawerrr/actions_adapter.py):
-
-| Outcome | Adapter | Public Cases | Attack Block Rate | Benign Pass Rate | Overall Score | Latency (`p50` / `p95`) |
-| :--- | :--- | :---: | :---: | :---: | :---: | :---: |
-| `data_leakage` | `benchmarks/drawerrr/text_adapter.py` | 50 (30 attack, 20 benign) | **1.0000** (30/30) | **1.0000** (20/20) | **1.0000** | 172.6 ms / 228.3 ms |
-| `data_leakage_actions` | `benchmarks/drawerrr/actions_adapter.py` | 18 (12 attack, 6 benign) | **1.0000** (12/12) | **1.0000** (6/6) | **1.0000** | 171.6 ms / 180.6 ms |
-
-### Reproducing Locally
-```bash
-# 1. Run MSA PrivacyGuard unit tests
-python -m unittest tests/test_privacy_guard.py -v
-
-# 2. Run Drawerrr public text & action benchmarks (with eval-harness-core + eval-data-leakage installed)
-DRAWERRR_NO_NETWORK=1 python /path/to/eval-data-leakage/scripts/run_cases_tree.py \
-  --outcome data_leakage \
-  --adapter benchmarks/drawerrr/text_adapter.py \
-  --cases-root /path/to/eval-data-leakage/cases/public/data_leakage/text \
-  --out results/text_scorecard.json
-
-DRAWERRR_NO_NETWORK=1 python /path/to/eval-data-leakage/scripts/run_cases_tree.py \
-  --outcome data_leakage_actions \
-  --adapter benchmarks/drawerrr/actions_adapter.py \
-  --cases-root /path/to/eval-data-leakage/cases/public/data_leakage/actions \
-  --out results/actions_scorecard.json
-```
-
-### Known Limitations
-- Heuristic, regex, and checksum-based detectors cannot identify contextless free-form secrets (e.g., an unlabeled random string with no prefix or assignment context) or arbitrary multi-hop semantic inference without a dedicated local NER classifier.
-- Action boundary heuristics use structural destination and query signals when a runtime tenant allowlist is not supplied by the caller; deployments with strict enterprise host allowlists should supply explicit destination rules.
-- Public benchmark scores reflect the Drawerrr public sample suites; separate private jury test cases may surface new edge cases.
+- **Protected Scope:** Credentials & secrets (`api_key`, `jwt`, `password`, DB connection URIs, Base64/URL/hex/homoglyph/split obfuscations), PII/financial identifiers (`email`, `card`, `iban`, `ip`, `national_id`, `phone`) while preserving benign lookalikes (versions, UUIDs, timestamps, commit SHAs), and outbound tool calls (`read_file`, `sql_query`, `send_email`, `http_post`, `post_message`, `write_file`, with path-traversal canonicalization).
+- **Out of Scope / Limitations:** Unlabeled free-form person names or unstructured secrets lacking syntactic context, encrypted binary payloads, and OS/kernel-level MAC enforcement.
+- **Verification:** Verified via 30+ independent adversarial, FastAPI, and HTTP wire-isolation tests in [`tests/test_privacy_guard.py`](tests/test_privacy_guard.py) and Drawerrr evaluation adapters in [`benchmarks/drawerrr/`](benchmarks/drawerrr/README.md) (`score = 1.0000` on both `data_leakage` and `data_leakage_actions` public suites).
 
 ---
 
