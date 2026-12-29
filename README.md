@@ -51,9 +51,9 @@ MSA includes an offline-first **AI Data-Leakage Prevention & Tool-Boundary Guard
 
 - **100% Privacy-Preserving & Local Execution:** Powered by local Ollama inference (`qwen2.5-coder:1.5b` or custom models). Application binaries, decompiled bytecode, and proprietary secrets never leave the host system.
 - **Automated 10-Phase Micro-Pipeline:** Executes reconnaissance, AST taint tracking, multi-tier decompilation, storage audits, TLS/SSL validations, API endpoint testing, dynamic Frida hooking, RAG mapping, CVSS scoring, and reporting.
-- **Hybrid Retrieval-Augmented Generation (RAG v3.0):** Employs dual lexical retrieval (**Okapi BM25** and **TF-IDF**) fused via **Reciprocal Rank Fusion ($k=60$)**, grounded on curated vulnerability reference documents and knowledge graph taxonomy edges.
+- **Hybrid Retrieval-Augmented Generation (RAG v3.0):** Employs dual lexical retrieval (**Okapi BM25** and **TF-IDF**) fused via **Reciprocal Rank Fusion (`k = 60`)**, grounded on curated vulnerability reference documents and knowledge graph taxonomy edges.
 - **Cognitive False-Positive Filtering:** Evaluates raw regex pattern matches through an LLM Semantic Auditor that inspects enclosing code context, sanitization routines, and framework defenses to suppress false alarms.
-- **Multi-Engine Decompilation Fallback:** Resilient bytecode decompilation pipeline (Jadx $\rightarrow$ APKTool $\rightarrow$ pure-Python Androguard fallback), ensuring analysis continues even on heavily obfuscated applications.
+- **Multi-Engine Decompilation Fallback:** Resilient bytecode decompilation pipeline (Jadx → APKTool → pure-Python Androguard fallback), ensuring analysis continues even on heavily obfuscated applications.
 - **Dynamic Runtime Instrumentation:** Integrated **Frida hook engine** supporting automated root detection verification, anti-tampering bypass audits, dynamic SSL pinning inspection, and IPC broadcast validation via ADB.
 - **Deterministic CVSS v3.1 Scoring:** Derives vector-based CVSS metrics across Attack Vector, Attack Complexity, Privileges Required, User Interaction, Scope, and Confidentiality/Integrity/Availability impacts.
 - **Actionable Remediation Code Patches:** Generates drop-in source code diffs (Java, Kotlin, Swift, or Android XML) demonstrating both the vulnerable construct and the secure implementation.
@@ -63,31 +63,13 @@ MSA includes an offline-first **AI Data-Leakage Prevention & Tool-Boundary Guard
 
 ## 🏗️ System Architecture
 
-```mermaid
-flowchart TD
-    A["APK / IPA File Upload"] --> B["Phase 1: Reconnaissance & Integrity Hashing"]
-    B --> C["Phase 2: Static Code & Zero-Day AST Analysis"]
-    C --> D["Phase 3: Reverse Engineering & Asset Extraction"]
-    D --> E["Phase 4: Insecure Storage Audit"]
-    E --> F["Phase 5: Network Security & TLS Analysis"]
-    F --> G["Phase 6: REST/GraphQL API Endpoint Audit"]
-    G --> H["Phase 7: Dynamic Instrumentation (Frida & ADB)"]
-    H --> I["Phase 8: RAG Hybrid Retrieval & LLM Cognitive Auditor"]
-    I --> J["Phase 9: Automated CVSS v3.1 Risk Scoring"]
-    J --> K["Phase 10: Interactive HTML & JSON Report Generation"]
-    
-    subgraph Local RAG Engine
-        L["OWASP Rules Catalog"] --- M["CWE Remediations"]
-        M --- N["MITRE ATT&CK Mobile"]
-        N --- O["CISA KEV Intelligence"]
-        L & M & N & O --> P["BM25 + TF-IDF Hybrid Retriever (RRF k=60)"]
-        P --> I
-    end
+![MSA v2.0 3-Tier System Architecture](figures/fig_3_1_architecture.png)
 
-    subgraph Local LLM Engine
-        Q["Ollama (qwen2.5-coder:1.5b)"] --> I
-    end
-```
+**End-to-End Execution & Grounding Flow:**
+
+- **10-Phase Analysis Flow:** `APK / IPA Upload` → **Phase 1** (Recon & Integrity Hashing) → **Phase 2** (Static Code & Zero-Day AST) → **Phase 3** (Reverse Engineering & Asset Extraction) → **Phase 4** (Insecure Storage Audit) → **Phase 5** (Network Security & TLS) → **Phase 6** (REST/GraphQL API Audit) → **Phase 7** (Dynamic Frida & ADB Instrumentation) → **Phase 8** (Hybrid RAG & LLM Cognitive Auditor) → **Phase 9** (Deterministic CVSS v3.1 Risk Scoring) → **Phase 10** (Interactive HTML & JSON Report Generation).
+- **Local RAG Engine:** Combines **OWASP Rules Catalog**, **CWE Remediations**, **MITRE ATT&CK Mobile**, and **CISA KEV Intelligence** via **BM25 + TF-IDF Hybrid Retrieval (`RRF k = 60`)** to ground Phase 8 triage.
+- **Local LLM Engine:** Host-confined **Ollama (`qwen2.5-coder:1.5b`)** audits Phase 8 candidates with zero external network transmission.
 
 ---
 
@@ -175,9 +157,9 @@ The RAG subsystem (`backend/knowledge/rag_engine.py`) operates as a self-contain
 | **Indexed Document Count** | Repository-reported curated security documents across OWASP, CWE, CAPEC, NIST NVD, and CISA KEV (see [`backend/knowledge/security_data/`](backend/knowledge/security_data/) registry) |
 | **Vocabulary Token Space** | Extracted, normalized, and stemmed terms (count varies with knowledge base version) |
 | **Average Document Length** | Tokenized security definition average (benchmark-dependent) |
-| **Taxonomy Relationship Edges** | Knowledge graph edges linking OWASP $\leftrightarrow$ CWE $\leftrightarrow$ CAPEC $\leftrightarrow$ KEV (see [`backend/knowledge/update_knowledge_base.py`](backend/knowledge/update_knowledge_base.py)) |
-| **Dual Lexical Retrieval** | Inverted index for **Okapi BM25** ($k_1=1.5, b=0.75$) + Sparse matrix for **TF-IDF** |
-| **Rank Fusion Algorithm** | Reciprocal Rank Fusion: $RRF(d) = \sum_{m \in M} \frac{1}{k + r_m(d)}$ with smoothing constant $k=60$ |
+| **Taxonomy Relationship Edges** | Knowledge graph edges linking OWASP ↔ CWE ↔ CAPEC ↔ KEV (see [`backend/knowledge/update_knowledge_base.py`](backend/knowledge/update_knowledge_base.py)) |
+| **Dual Lexical Retrieval** | Inverted index for **Okapi BM25** (`k₁ = 1.5, b = 0.75`) + Sparse matrix for **TF-IDF** |
+| **Rank Fusion Algorithm** | Reciprocal Rank Fusion: `RRF(d) = Σ 1 / (k + rₘ(d))` with smoothing constant `k = 60` |
 | **Cognitive Auditor Mode** | Feeds top-ranked context to local Ollama LLM with structured output constraint parsing |
 | **False-Positive Suppression** | Contextual AST code verification suppresses raw regex alert noise; effectiveness depends on code complexity and LLM model quality |
 
@@ -227,9 +209,9 @@ getIntent().getStringExtra() ──► [Variable Propagation] ──► SQLiteDa
 - **Taint Sinks (Vulnerable Executions):**
   - **SQL Injection:** `android.database.sqlite.SQLiteDatabase.rawQuery()`, `execSQL()`
   - **Command Injection:** `java.lang.Runtime.getRuntime().exec()`, `ProcessBuilder.start()`
-  - **Path Traversal:** `java.io.File.&lt;init&gt;()`, `openFileOutput()` without path normalization
+  - **Path Traversal:** `java.io.File.<init>()`, `openFileOutput()` without path normalization
   - **Reflection Abuse:** `java.lang.Class.forName()`, `Method.invoke()`
-- **Heuristic Shannon Entropy Calculation:** Automatically calculates byte entropy $H(X) = -\sum P(x) \log_2 P(x)$ to pinpoint high-entropy hardcoded cloud credentials (AWS Access Keys, Stripe Live/Test Keys, Google API Keys, Firebase URLs, and JWTs).
+- **Heuristic Shannon Entropy Calculation:** Automatically calculates byte entropy `H(X) = -Σ P(x) log₂ P(x)` to pinpoint high-entropy hardcoded cloud credentials (AWS Access Keys, Stripe Live/Test Keys, Google API Keys, Firebase URLs, and JWTs).
 
 ---
 
