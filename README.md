@@ -5,7 +5,7 @@
 [![FastAPI](https://img.shields.io/badge/FastAPI-0.109%2B-009688.svg)](https://fastapi.tiangolo.com/)
 [![Ollama](https://img.shields.io/badge/Ollama-Local%20LLM-black.svg)](https://ollama.com/)
 [![Architecture](https://img.shields.io/badge/Architecture-10--Phase%20Micro--Pipeline-00bcd4.svg)](#-the-10-phase-security-pipeline)
-[![Knowledge Graph](https://img.shields.io/badge/Knowledge%20Graph-1%2C248%20Edges-purple.svg)](#-rag-engine--knowledge-base-data)
+[![Knowledge Graph](https://img.shields.io/badge/Knowledge%20Graph-1%2C248%20Edges-purple.svg)](#-rag-engine-knowledge-base-data)
 [![Security Standards](https://img.shields.io/badge/Standards-OWASP%20M1--M10%20%7C%20API%201--10-orange.svg)](#-vulnerability-detection-matrix--rules)
 [![Privacy Boundary](https://img.shields.io/badge/Privacy-100%25%20Local%20%2F%20Air--Gapped-success.svg)](#-system-specifications--technical-data)
 [![CI](https://github.com/MrWhiiteHat/LLM-Powered-Autonomous-Mobile-Application-Security-Penetration-Testing-Platform/actions/workflows/ci.yml/badge.svg?branch=chore%2Finitial-setup)](https://github.com/MrWhiiteHat/LLM-Powered-Autonomous-Mobile-Application-Security-Penetration-Testing-Platform/actions/workflows/ci.yml?query=branch%3Achore%2Finitial-setup)
